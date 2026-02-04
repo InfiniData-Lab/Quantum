@@ -13,7 +13,8 @@ import InfiniQuantumSim.TLtensor as tlt
 from InfiniQuantumSim.db_backends import (
     contraction_eval_duckdb,
     contraction_eval_sqlite,
-    contraction_eval_psql
+    contraction_eval_psql,
+    contraction_eval_umbra
 )
 
 def connect_and_setup_db(db: str = "sqlite"):
@@ -29,6 +30,17 @@ def connect_and_setup_db(db: str = "sqlite"):
                 database=os.getenv('POSTGRES_DB', 'postgres'),
                 host=os.getenv('POSTGRES_HOST', 'localhost'),
                 port=os.getenv('POSTGRES_PORT', '5432')
+            )
+            con.set_isolation_level(psql.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
+            cur = con.cursor()
+        case "umbra":
+            import psycopg2 as psql
+            con = psql.connect(
+                user=os.getenv('UMBRA_USER', 'postgres'),
+                password=os.getenv('UMBRA_PASSWORD', 'password'),
+                database=os.getenv('UMBRA_DB', 'postgres'),
+                host=os.getenv('UMBRA_HOST', 'localhost'),
+                port=os.getenv('UMBRA_PORT', '5484')
             )
             con.set_isolation_level(psql.extensions.ISOLATION_LEVEL_AUTOCOMMIT)
             cur = con.cursor()
@@ -80,7 +92,7 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
 
     tracemalloc.stop()
 
-    result = {"sqlite": {}, "psql": {}, "ducksql": {}, "eqc": {"tensor": {"memory": eqc_tensor_mems, "time": eqc_tensor_times}, "contraction": {"memory": eqc_contr_mems, "time": eqc_contr_times}}}
+    result = {"sqlite": {}, "psql": {}, "ducksql": {}, "umbra": {}, "eqc": {"tensor": {"memory": eqc_tensor_mems, "time": eqc_tensor_times}, "contraction": {"memory": eqc_contr_mems, "time": eqc_contr_times}}}
     if "sqlite" not in skip_db:
         ## one-shot SQLite performance
         con = sqlite3.connect(':memory:', check_same_thread=False)
@@ -202,30 +214,30 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
     if "ducksql" not in skip_db:
         duck_mems = []
         duck_times = []
-        
+
         # Initial test run to check if query completes
         contr_result = contraction_eval_duckdb(query, timeout=timeout_seconds)
-        
+
         if contr_result is None:
             # Timeout occurred on first run
             result["ducksql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
         else:
             tracemalloc.start()
             timeout_count = 0
-            
+
             for run_idx in range(n_runs):
                 tic = timer()
                 mem_tic, _ = tracemalloc.get_traced_memory()
-                
+
                 contr_result = contraction_eval_duckdb(query, timeout=timeout_seconds)
-                
+
                 if contr_result is None:
                     # Timeout on this run
                     timeout_count += 1
                     if timeout_count >= 3:  # Skip after 3 consecutive timeouts
                         break
                     continue
-                
+
                 _, mem_toc = tracemalloc.get_traced_memory()
                 toc = timer()
                 duck_mems.append(mem_toc - mem_tic)
@@ -233,21 +245,79 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 tracemalloc.clear_traces()
 
             tracemalloc.stop()
-            
+
             if duck_times:
                 result["ducksql"] = {
-                    "runs": len(duck_times), 
-                    "time": duck_times, 
-                    "memory": duck_mems, 
+                    "runs": len(duck_times),
+                    "time": duck_times,
+                    "memory": duck_mems,
                     "non-zero": len(contr_result),
                     "timeout": timeout_count > 0
                 }
             else:
                 result["ducksql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
-            
+
             gc.collect()
     else:
         result["ducksql"] = {"time": None, "memory": None, "non-zero": None}
+
+    if "umbra" not in skip_db:
+        ## one-shot Umbra performance
+        con, cur = connect_and_setup_db("umbra")
+
+        umbra_mems = []
+        umbra_times = []
+
+        # Initial test run to check if query completes
+        contr_result = contraction_eval_umbra(query, cur, con, timeout=timeout_seconds)
+
+        if contr_result is None:
+            # Timeout occurred on first run
+            cur.close()
+            con.close()
+            result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+        else:
+            tracemalloc.start()
+            timeout_count = 0
+
+            for run_idx in range(n_runs):
+                tic = timer()
+                mem_tic, _ = tracemalloc.get_traced_memory()
+
+                contr_result = contraction_eval_umbra(query, cur, con, timeout=timeout_seconds)
+
+                if contr_result is None:
+                    # Timeout on this run
+                    timeout_count += 1
+                    if timeout_count >= 3:  # Skip after 3 consecutive timeouts
+                        break
+                    continue
+
+                _, mem_toc = tracemalloc.get_traced_memory()
+                toc = timer()
+                umbra_mems.append(mem_toc - mem_tic)
+                umbra_times.append(toc - tic)
+                tracemalloc.clear_traces()
+
+            tracemalloc.stop()
+
+            cur.close()
+            con.close()
+
+            if umbra_times:
+                result["umbra"] = {
+                    "runs": len(umbra_times),
+                    "time": umbra_times,
+                    "memory": umbra_mems,
+                    "non-zero": len(contr_result),
+                    "timeout": timeout_count > 0
+                }
+            else:
+                result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+
+            gc.collect()
+    else:
+        result["umbra"] = {"time": None, "memory": None, "non-zero": None}
 
     return result
 

@@ -331,6 +331,8 @@ class QuantumCircuit:
                         self.con, self.cur = ses.connect_and_setup_db("sqlite")
                     case "ducksql":
                         ...
+                    case "umbra":
+                        self.con, self.cur = ses.connect_and_setup_db("umbra")
                     case _:
                         raise ValueError(f"{contr_method} not implemented!")
                     
@@ -346,6 +348,9 @@ class QuantumCircuit:
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
                 case "ducksql":
                     result = ses.contraction_eval_duckdb(query)
+                    result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
+                case "umbra":
+                    result = ses.contraction_eval_umbra(query, self.cur, self.con)
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
                 case _:
                     raise ValueError("contraction method not implemented!")
@@ -364,6 +369,7 @@ class QuantumCircuit:
             "psql": {},
             "sqlite": {},
             "ducksql": {},
+            "umbra": {},
             "np-one-shot": {},
             "np-mps": {},
             "eqc": {}
@@ -385,6 +391,7 @@ class QuantumCircuit:
         performance["sqlite"] = perf_dict["sqlite"]
         performance["psql"] = perf_dict["psql"]
         performance["ducksql"] = perf_dict["ducksql"]
+        performance["umbra"] = perf_dict["umbra"]
         performance["eqc"] = perf_dict["eqc"]
 
         return performance
