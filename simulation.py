@@ -109,7 +109,7 @@ if __name__ == "__main__":
     
     n_runs = 20
     
-    if sys.argv[1] != "test":
+    if len(sys.argv) > 1 and sys.argv[1] != "test":
         circuit_n_qubits, circuits = init_simulation_params()
     else:
         circuit_n_qubits, circuits = init_test_params()
