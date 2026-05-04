@@ -1,3 +1,6 @@
 Pipfile*
 __pycache__
 .env
+
+infiniquantumsim.egg-info/
+results/

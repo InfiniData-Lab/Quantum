@@ -343,6 +343,8 @@ class QuantumCircuit:
                 case "sqlite":
                     result = ses.contraction_eval_sqlite(query, self.con, self.cur)
                     # result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
+                case "tiledb":
+                    result = ses.contraction_eval_tiledb(einstein, parameters, self.tensor_uniques, path_info)
                 case "psql":
                     result = ses.contraction_eval_psql(query, self.con, self.cur)
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
@@ -368,6 +370,7 @@ class QuantumCircuit:
         performance = {
             "psql": {},
             "sqlite": {},
+            "tiledb": {},
             "ducksql": {},
             "umbra": {},
             "np-one-shot": {},
@@ -389,6 +392,7 @@ class QuantumCircuit:
         ## in-db one-shot benchmark
         perf_dict = ses.db_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db = oom, p_size=p_size, timeout_seconds=timeout_seconds)
         performance["sqlite"] = perf_dict["sqlite"]
+        performance["tiledb"] = perf_dict["tiledb"]
         performance["psql"] = perf_dict["psql"]
         performance["ducksql"] = perf_dict["ducksql"]
         performance["umbra"] = perf_dict["umbra"]

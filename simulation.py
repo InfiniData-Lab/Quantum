@@ -58,7 +58,7 @@ def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**
     skip_db = []
 
     if mem_db_only:
-         skip_db = ["psql", "ducksql"]
+         skip_db = ["psql", "ducksql", "umbra"]
 
     for cname, circuit in circuits.items():
         oom = skip_db
