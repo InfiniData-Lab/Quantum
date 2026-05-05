@@ -1,0 +1,214 @@
+"""
+SciDB backend for quantum circuit simulation.
+"""
+import os
+import threading
+
+import numpy as np
+
+# scidb-py was written for NumPy <2.0; restore the aliases it relies on.
+import numpy as _np_compat
+if not hasattr(_np_compat, 'bool'):
+    _np_compat.bool = bool
+if not hasattr(_np_compat, 'object'):
+    _np_compat.object = object
+if not hasattr(_np_compat, 'string_'):
+    _np_compat.string_ = _np_compat.bytes_
+
+from scidbpy import connect
+from scidbpy.db import Shim
+
+_SCIDB_URL = os.getenv('SCIDB_URL')
+
+
+# ---------------------------------------------------------------------------
+# Tensor serialisation and upload
+# ---------------------------------------------------------------------------
+
+def _tensor_to_tsv(tensor):
+    # Serialize non-zero elements as TSV: coord0 coord1 ... re im.
+    tensor = np.asarray(tensor, dtype=complex)
+    nonzero_idx = np.nonzero(tensor)
+    if len(nonzero_idx[0]) == 0:
+        return b""
+    lines = []
+    for i in range(len(nonzero_idx[0])):
+        coords = [int(nonzero_idx[d][i]) for d in range(tensor.ndim)]
+        val = tensor[tuple(coords)]
+        lines.append("\t".join(str(c) for c in coords) + f"\t{val.real}\t{val.imag}")
+    return "\n".join(lines).encode()
+
+
+def _upload_tensors(tensor_uniques):
+    # Upload each unique tensor as a sparse TSV via its own Shim session.
+    upload_dbs = []
+    uploaded = {}
+    for name, tensor in tensor_uniques.items():
+        db = connect(_SCIDB_URL, no_ops=False)
+        path = db._shim(Shim.upload, data=_tensor_to_tsv(tensor)).text
+        uploaded[name] = path
+        upload_dbs.append(db)
+    return uploaded, upload_dbs
+
+
+# ---------------------------------------------------------------------------
+# AFL expression builders
+# ---------------------------------------------------------------------------
+
+def _tensor_leaf_afl(server_path, tensor, subs):
+    # Build the AFL leaf expression for one tensor operand.
+    tensor = np.asarray(tensor, dtype=complex)
+    shape = tensor.shape
+    ndim = tensor.ndim
+    n_nz = int(np.count_nonzero(tensor))
+
+    flat_attrs = ", ".join(f"{subs[i]}:int64 NOT NULL" for i in range(ndim))
+    flat_schema = (
+        f"<{flat_attrs}, re:double NOT NULL, im:double NOT NULL>"
+        f"[_idx_=0:{max(n_nz - 1, 0)}:0:{max(n_nz, 1)}]"
+    )
+    dim_specs = ", ".join(
+        f"{subs[i]}=0:{shape[i] - 1}:0:{max(shape[i], 1)}" for i in range(ndim)
+    )
+    target_schema = f"<re:double NOT NULL,im:double NOT NULL>[{dim_specs}]"
+    return f"redimension(input({flat_schema}, '{server_path}', -2, 'tsv'), {target_schema})"
+
+
+def _step_afl(expr_a, sub_a, expr_b, sub_b, sub_c, step_id):
+    # Build the AFL sub-expression for one contraction step.
+    la = f"_sa{step_id}"
+    lb = f"_sb{step_id}"
+
+    shared = [c for c in sub_a if c in set(sub_b)]
+    contracted = [c for c in shared if c not in set(sub_c)]
+
+    if shared:
+        join_pairs = ", ".join(f"{la}.{c}, {lb}.{c}" for c in shared)
+        joined = f"cross_join(({expr_a}) as {la}, ({expr_b}) as {lb}, {join_pairs})"
+    else:
+        joined = f"cross_join(({expr_a}) as {la}, ({expr_b}) as {lb})"
+
+    if contracted:
+        applied = (
+            f"apply({joined}, "
+            f"pr, {la}.re * {lb}.re - {la}.im * {lb}.im, "
+            f"pi, {la}.re * {lb}.im + {la}.im * {lb}.re)"
+        )
+        group_by = ", ".join(sub_c)
+        return (
+            f"aggregate({applied}, sum(pr) as re, sum(pi) as im"
+            + (f", {group_by}" if group_by else "")
+            + ")"
+        )
+    else:
+        return (
+            f"project(apply({joined}, "
+            f"re, {la}.re * {lb}.re - {la}.im * {lb}.im, "
+            f"im, {la}.re * {lb}.im + {la}.im * {lb}.re), "
+            f"re, im)"
+        )
+
+
+def build_afl_contraction(einstein, parameters, tensor_uniques, path_info, uploaded_files):
+    # Build the complete AFL contraction expression in one shot.
+    lhs, _ = einstein.split("->")
+    operand_subs = lhs.split(",")
+
+    # Leaf expressions — sparse arrays loaded from uploaded TSV files
+    operands = [
+        (_tensor_leaf_afl(uploaded_files[name], tensor_uniques[name], operand_subs[i]),
+         operand_subs[i])
+        for i, name in enumerate(parameters)
+    ]
+
+    # Compose contraction steps as nested AFL expressions
+    for step_id, contraction in enumerate(path_info.contraction_list):
+        inds, _idx_rm, einsum_str, _remaining, _blas = contraction
+        ind_a, ind_b = inds[0], inds[1]
+
+        expr_a, sub_a = operands[ind_a]
+        expr_b, sub_b = operands[ind_b]
+        _step_lhs, step_sub_c = einsum_str.split("->")
+
+        step_expr = _step_afl(expr_a, sub_a, expr_b, sub_b, step_sub_c, step_id)
+
+        operands = [op for k, op in enumerate(operands) if k not in (ind_a, ind_b)]
+        operands.append((step_expr, step_sub_c))
+
+    return operands[0]  # (final_afl_expression, final_subscripts)
+
+
+# ---------------------------------------------------------------------------
+# Result parsing
+# ---------------------------------------------------------------------------
+
+def _parse_result(rows, subs, size_dict):
+    # Parse iquery_readlines output into a numpy complex array.
+    shape = tuple(size_dict[c] for c in subs) if subs else ()
+    result = np.zeros(shape, dtype=complex)
+
+    if not subs:
+        if rows:
+            parts = rows[0] if isinstance(rows[0], list) else [rows[0]]
+            if len(parts) >= 2:
+                result[()] = complex(float(parts[0]), float(parts[1]))
+        return result
+
+    n_dims = len(subs)
+    for row in rows:
+        parts = row if isinstance(row, list) else [row]
+        if len(parts) < n_dims + 2:
+            continue
+        try:
+            coords = tuple(int(parts[i]) for i in range(n_dims))
+            result[coords] = complex(float(parts[n_dims]), float(parts[n_dims + 1]))
+        except (ValueError, IndexError):
+            continue
+
+    return result
+
+
+def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con, timeout=None):
+    # Evaluate a tensor-network contraction using SciDB in a single AFL query.
+    result_data = [None]
+    exception = [None]
+
+    def run_contraction():
+        try:
+            size_dict = path_info.size_dict
+
+            # Upload each tensor to its own Shim session
+            uploaded_files, upload_dbs = _upload_tensors(tensor_uniques)
+
+            # Build the single nested AFL expression
+            final_expr, final_sub = build_afl_contraction(
+                einstein, parameters, tensor_uniques, path_info, uploaded_files
+            )
+
+            # Wrap to expose dimension coordinates, execute, parse
+            if final_sub:
+                apply_dims = ", ".join(f"{c}, {c}" for c in final_sub)
+                cols = ", ".join(final_sub) + ", re, im"
+                query = f"project(apply({final_expr}, {apply_dims}), {cols})"
+            else:
+                query = final_expr
+
+            rows = con.iquery_readlines(query)
+            result_data[0] = _parse_result(rows, final_sub, size_dict)
+
+        except Exception as e:
+            exception[0] = e
+
+    if timeout is None:
+        run_contraction()
+    else:
+        thread = threading.Thread(target=run_contraction, daemon=True)
+        thread.start()
+        thread.join(timeout=timeout)
+        if thread.is_alive():
+            return None
+
+    if exception[0] is not None:
+        raise exception[0]
+
+    return result_data[0]

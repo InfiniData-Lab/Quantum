@@ -4,6 +4,7 @@ import numpy as np
 np.set_printoptions(legacy='1.25')
 import opt_einsum as oe
 import InfiniQuantumSim.sqlEinSum as ses
+import InfiniQuantumSim.arrayEinSum as aes
 
 from InfiniQuantumSim.sql_commands import sql_einsum_query
 from InfiniQuantumSim.mps import MPS
@@ -344,7 +345,9 @@ class QuantumCircuit:
                     result = ses.contraction_eval_sqlite(query, self.con, self.cur)
                     # result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
                 case "tiledb":
-                    result = ses.contraction_eval_tiledb(einstein, parameters, self.tensor_uniques, path_info)
+                    result = aes.contraction_eval_tiledb(einstein, parameters, self.tensor_uniques, path_info)
+                case "scidb":
+                    result = aes.contraction_eval_scidb(einstein, parameters, self.tensor_uniques, path_info)
                 case "psql":
                     result = ses.contraction_eval_psql(query, self.con, self.cur)
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
@@ -371,6 +374,7 @@ class QuantumCircuit:
             "psql": {},
             "sqlite": {},
             "tiledb": {},
+            "scidb": {},
             "ducksql": {},
             "umbra": {},
             "np-one-shot": {},
@@ -388,15 +392,18 @@ class QuantumCircuit:
         performance["np-one-shot"] = perf_dict["one-shot"]
         performance["np-mps"] = perf_dict["mps"]
         
-        # sql benchmark
-        ## in-db one-shot benchmark
-        perf_dict = ses.db_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db = oom, p_size=p_size, timeout_seconds=timeout_seconds)
+        # rdbms benchmark
+        perf_dict = ses.db_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db=oom, p_size=p_size, timeout_seconds=timeout_seconds)
         performance["sqlite"] = perf_dict["sqlite"]
-        performance["tiledb"] = perf_dict["tiledb"]
         performance["psql"] = perf_dict["psql"]
         performance["ducksql"] = perf_dict["ducksql"]
         performance["umbra"] = perf_dict["umbra"]
         performance["eqc"] = perf_dict["eqc"]
+
+        # array db benchmark
+        array_perf_dict = aes.array_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db=oom, timeout_seconds=timeout_seconds)
+        performance["tiledb"] = array_perf_dict["tiledb"]
+        performance["scidb"] = array_perf_dict["scidb"]
 
         return performance
     
