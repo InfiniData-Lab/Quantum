@@ -3,8 +3,10 @@ SciDB backend for quantum circuit simulation.
 """
 import os
 import threading
+import uuid
 
 import numpy as np
+from requests.exceptions import HTTPError
 
 # scidb-py was written for NumPy <2.0; restore the aliases it relies on.
 import numpy as _np_compat
@@ -40,11 +42,14 @@ def _tensor_to_tsv(tensor):
 
 
 def _upload_tensors(tensor_uniques):
-    # Upload each unique tensor as a sparse TSV via its own Shim session.
+    # Each tensor needs its own Shim session — the Shim reuses one buffer per
+    # session, so a single connection would overwrite the same temp file for
+    # every tensor. no_ops=True skips load_ops() (which ran two slow AFL
+    # queries) while still creating an independent session per tensor.
     upload_dbs = []
     uploaded = {}
     for name, tensor in tensor_uniques.items():
-        db = connect(_SCIDB_URL, no_ops=False)
+        db = connect(_SCIDB_URL, no_ops=True)
         path = db._shim(Shim.upload, data=_tensor_to_tsv(tensor)).text
         uploaded[name] = path
         upload_dbs.append(db)
@@ -54,6 +59,13 @@ def _upload_tensors(tensor_uniques):
 # ---------------------------------------------------------------------------
 # AFL expression builders
 # ---------------------------------------------------------------------------
+
+def _safe_id(c):
+    # Map a subscript character to a valid SciDB identifier.
+    if c.isascii() and c.isalpha():
+        return c
+    return f"x{ord(c):04x}"
+
 
 def _tensor_leaf_afl(server_path, tensor, subs):
     # Build the AFL leaf expression for one tensor operand.
@@ -116,8 +128,9 @@ def build_afl_contraction(einstein, parameters, tensor_uniques, path_info, uploa
 
     # Leaf expressions — sparse arrays loaded from uploaded TSV files
     operands = [
-        (_tensor_leaf_afl(uploaded_files[name], tensor_uniques[name], operand_subs[i]),
-         operand_subs[i])
+        (_tensor_leaf_afl(uploaded_files[name], tensor_uniques[name],
+                          [_safe_id(c) for c in operand_subs[i]]),
+         [_safe_id(c) for c in operand_subs[i]])
         for i, name in enumerate(parameters)
     ]
 
@@ -128,7 +141,8 @@ def build_afl_contraction(einstein, parameters, tensor_uniques, path_info, uploa
 
         expr_a, sub_a = operands[ind_a]
         expr_b, sub_b = operands[ind_b]
-        _step_lhs, step_sub_c = einsum_str.split("->")
+        _step_lhs, step_sub_c_raw = einsum_str.split("->")
+        step_sub_c = [_safe_id(c) for c in step_sub_c_raw]
 
         step_expr = _step_afl(expr_a, sub_a, expr_b, sub_b, step_sub_c, step_id)
 
@@ -174,16 +188,49 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
     exception = [None]
 
     def run_contraction():
+        temp_arrays = []
         try:
             size_dict = path_info.size_dict
+            run_id = uuid.uuid1().hex[:12]
 
-            # Upload each tensor to its own Shim session
             uploaded_files, upload_dbs = _upload_tensors(tensor_uniques)
 
-            # Build the single nested AFL expression
-            final_expr, final_sub = build_afl_contraction(
-                einstein, parameters, tensor_uniques, path_info, uploaded_files
-            )
+            lhs, _ = einstein.split("->")
+            operand_subs = lhs.split(",")
+            operands = [
+                (_tensor_leaf_afl(uploaded_files[name], tensor_uniques[name],
+                                  [_safe_id(c) for c in operand_subs[i]]),
+                 [_safe_id(c) for c in operand_subs[i]])
+                for i, name in enumerate(parameters)
+            ]
+
+            n_steps = len(path_info.contraction_list)
+            for step_id, contraction in enumerate(path_info.contraction_list):
+                inds, _idx_rm, einsum_str, _remaining, _blas = contraction
+                ind_a, ind_b = inds[0], inds[1]
+
+                expr_a, sub_a = operands[ind_a]
+                expr_b, sub_b = operands[ind_b]
+                _step_lhs, step_sub_c_raw = einsum_str.split("->")
+                step_sub_c = [_safe_id(c) for c in step_sub_c_raw]
+
+                step_expr = _step_afl(expr_a, sub_a, expr_b, sub_b, step_sub_c, step_id)
+
+                if step_id < n_steps - 1:
+                    # Store intermediate so the next step sees a simple array name
+                    # instead of an ever-growing nested expression.
+                    # Use _shim directly (no save=) — store cannot be nested in save().
+                    temp_name = f"_qsim_{run_id}_{step_id}"
+                    con._shim(Shim.execute_query, query=f"store({step_expr}, {temp_name})")
+                    temp_arrays.append(temp_name)
+                    new_expr = temp_name
+                else:
+                    new_expr = step_expr
+
+                operands = [op for k, op in enumerate(operands) if k not in (ind_a, ind_b)]
+                operands.append((new_expr, step_sub_c))
+
+            final_expr, final_sub = operands[0]
 
             # Wrap to expose dimension coordinates, execute, parse
             if final_sub:
@@ -194,10 +241,22 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
                 query = final_expr
 
             rows = con.iquery_readlines(query)
-            result_data[0] = _parse_result(rows, final_sub, size_dict)
+            safe_size_dict = {_safe_id(c): v for c, v in size_dict.items()}
+            result_data[0] = _parse_result(rows, final_sub, safe_size_dict)
 
+        except HTTPError as e:
+            if e.response is not None and e.response.status_code == 502:
+                pass  # SciDB instance crashed; result_data[0] stays None
+            else:
+                exception[0] = e
         except Exception as e:
             exception[0] = e
+        finally:
+            for temp_name in temp_arrays:
+                try:
+                    con._shim(Shim.execute_query, query=f"remove({temp_name})")
+                except Exception:
+                    pass
 
     if timeout is None:
         run_contraction()

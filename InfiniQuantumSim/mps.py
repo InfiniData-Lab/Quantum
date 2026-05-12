@@ -1,6 +1,6 @@
 import numpy as np
 
-import InfiniQuantumSim.sqlEinSum as ses
+import InfiniQuantumSim.queryEinSum as qes
 
 from InfiniQuantumSim.utils import INDICES
 
@@ -21,7 +21,7 @@ class MPS:
         self.con = None
         self.cur = None
         if "sql" in contr_method:
-            self.con, self.cur = ses.connect_and_setup_db(contr_method)
+            self.con, self.cur = qes.connect_and_setup_db(contr_method)
         
         # Initialize tensors representing the |0...0> state
         for _ in range(num_qubits):

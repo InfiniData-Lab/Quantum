@@ -3,8 +3,7 @@ import json, random
 import numpy as np
 np.set_printoptions(legacy='1.25')
 import opt_einsum as oe
-import InfiniQuantumSim.sqlEinSum as ses
-import InfiniQuantumSim.arrayEinSum as aes
+import InfiniQuantumSim.queryEinSum as qes
 
 from InfiniQuantumSim.sql_commands import sql_einsum_query
 from InfiniQuantumSim.mps import MPS
@@ -245,6 +244,9 @@ class QuantumCircuit:
 
     def build_circuit_from_dict(self, gates):
         for gate_info in gates:
+            if "tensor" in gate_info:
+                self.add_gate(Gate(gate_info["qubits"], gate_info["tensor"], gate_info["gate"], gate_info.get("two_qubit_gate", False)))
+                continue
             try:
                 gate = self.dispatcher[gate_info['gate']]
             except:
@@ -262,8 +264,15 @@ class QuantumCircuit:
                     gate(control_qubit, target_qubit, **params)
 
     def to_dict(self):
-        for gate_info in self.gates:
-            ...
+        gates = []
+        for gate in self.gates:
+            gates.append({
+                "qubits": gate.qubits,
+                "gate": gate.gate_name,
+                "tensor": gate.tensor,
+                "two_qubit_gate": gate.two_qubit_gate,
+            })
+        return {"number_of_qubits": self.num_qubits, "gates": gates}
 
     def to_query(self, complex=True):
         einstein, index_sizes, parameters = self.convert_to_einsum()
@@ -327,13 +336,13 @@ class QuantumCircuit:
                 query = sql_einsum_query(einstein, parameters, self.tensor_uniques, path_info=path_info, complex=True)
                 match contr_method:
                     case "psql":
-                        self.con, self.cur = ses.connect_and_setup_db("psql")
+                        self.con, self.cur = qes.connect_and_setup_db("psql")
                     case "sqlite":
-                        self.con, self.cur = ses.connect_and_setup_db("sqlite")
+                        self.con, self.cur = qes.connect_and_setup_db("sqlite")
                     case "ducksql":
                         ...
                     case "umbra":
-                        self.con, self.cur = ses.connect_and_setup_db("umbra")
+                        self.con, self.cur = qes.connect_and_setup_db("umbra")
                     case _:
                         raise ValueError(f"{contr_method} not implemented!")
                     
@@ -342,20 +351,20 @@ class QuantumCircuit:
                     evidence = [self.tensor_uniques[name] for name in parameters]
                     result = oe.contract(einstein, *evidence, optimize=path)
                 case "sqlite":
-                    result = ses.contraction_eval_sqlite(query, self.con, self.cur)
+                    result = qes.contraction_eval_sqlite(query, self.con, self.cur)
                     # result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
                 case "tiledb":
-                    result = aes.contraction_eval_tiledb(einstein, parameters, self.tensor_uniques, path_info)
+                    result = qes.contraction_eval_tiledb(einstein, parameters, self.tensor_uniques, path_info)
                 case "scidb":
-                    result = aes.contraction_eval_scidb(einstein, parameters, self.tensor_uniques, path_info)
+                    result = qes.contraction_eval_scidb(einstein, parameters, self.tensor_uniques, path_info)
                 case "psql":
-                    result = ses.contraction_eval_psql(query, self.con, self.cur)
+                    result = qes.contraction_eval_psql(query, self.con, self.cur)
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
                 case "ducksql":
-                    result = ses.contraction_eval_duckdb(query)
+                    result = qes.contraction_eval_duckdb(query)
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
                 case "umbra":
-                    result = ses.contraction_eval_umbra(query, self.cur, self.con)
+                    result = qes.contraction_eval_umbra(query, self.cur, self.con)
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)
                 case _:
                     raise ValueError("contraction method not implemented!")
@@ -388,12 +397,12 @@ class QuantumCircuit:
         path, path_info = oe.contract_path(einstein, *views, optimize=opt_rg)
 
         # opt_einsum benchmark
-        perf_dict = ses.np_time_contraction_eval(einstein, parameters, self.tensor_uniques, path, self, n_runs, skip_method = oom)
+        perf_dict = qes.np_time_contraction_eval(einstein, parameters, self.tensor_uniques, path, self, n_runs, skip_method = oom)
         performance["np-one-shot"] = perf_dict["one-shot"]
         performance["np-mps"] = perf_dict["mps"]
         
         # rdbms benchmark
-        perf_dict = ses.db_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db=oom, p_size=p_size, timeout_seconds=timeout_seconds)
+        perf_dict = qes.db_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db=oom, p_size=p_size, timeout_seconds=timeout_seconds)
         performance["sqlite"] = perf_dict["sqlite"]
         performance["psql"] = perf_dict["psql"]
         performance["ducksql"] = perf_dict["ducksql"]
@@ -401,9 +410,8 @@ class QuantumCircuit:
         performance["eqc"] = perf_dict["eqc"]
 
         # array db benchmark
-        array_perf_dict = aes.array_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db=oom, timeout_seconds=timeout_seconds)
-        performance["tiledb"] = array_perf_dict["tiledb"]
-        performance["scidb"] = array_perf_dict["scidb"]
+        performance["tiledb"] = perf_dict["tiledb"]
+        performance["scidb"] = perf_dict["scidb"]
 
         return performance
     

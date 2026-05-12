@@ -1,9 +1,5 @@
 """
 TileDB sparse backend for quantum circuit simulation.
-
-Tensors are stored as TileDB sparse arrays (non-zero elements only).
-Contractions follow the opt_einsum path step by step, with each intermediate
-result persisted as a TileDB sparse array.
 """
 import os
 import tempfile
@@ -15,7 +11,7 @@ import tiledb
 
 
 def _to_tiledb_sparse(tensor, uri):
-    """Write a numpy array to a TileDB sparse array storing only non-zero elements."""
+    # Write a numpy array to a TileDB sparse array storing only non-zero elements.
     tensor = np.asarray(tensor, dtype=complex)
     ndim = tensor.ndim
     shape = tensor.shape
@@ -47,7 +43,7 @@ def _to_tiledb_sparse(tensor, uri):
 
 
 def _from_tiledb_sparse(uri):
-    """Read a TileDB sparse array into a {coord_tuple: complex_value} dict."""
+    # Read a TileDB sparse array into a {coord_tuple: complex_value} dict.
     if uri is None:
         return {}
 
@@ -70,14 +66,7 @@ def _from_tiledb_sparse(uri):
 
 
 def _sparse_contract(dict_a, sub_a, dict_b, sub_b, sub_c):
-    """
-    Contract two sparse tensors (coord dicts) over their shared indices.
-
-    Each index is a single character. Shared indices are those appearing
-    in both sub_a and sub_b but not in sub_c (they are summed over).
-    Free indices from each tensor are carried through to the output in
-    the order given by sub_c.
-    """
+    # Contract two sparse tensors (coord dicts) over their shared indices.
     if not dict_a or not dict_b:
         return {}
 
@@ -119,7 +108,7 @@ def _sparse_contract(dict_a, sub_a, dict_b, sub_b, sub_c):
 
 
 def _sparse_to_numpy(sparse_dict, sub_c, size_dict):
-    """Convert a sparse coord dict to a dense numpy array."""
+    # Convert a sparse coord dict to a dense numpy array.
     shape = tuple(size_dict[c] for c in sub_c)
     out = np.zeros(shape, dtype=complex)
     for coord, val in sparse_dict.items():
@@ -128,14 +117,7 @@ def _sparse_to_numpy(sparse_dict, sub_c, size_dict):
 
 
 def contraction_eval_tiledb(einstein, parameters, tensor_uniques, path_info, timeout=None):
-    """
-    Evaluate tensor contraction using TileDB sparse arrays.
-
-    Each gate tensor is written to TileDB as a sparse array (non-zero elements
-    only). Contractions follow the opt_einsum path one step at a time: at each
-    step, two TileDB sparse arrays are read, contracted in sparse coordinate
-    form, and the result is written back to a new TileDB sparse array.
-    """
+    # Evaluate tensor contraction using TileDB sparse arrays.
     result_data = [None]
     exception = [None]
 
