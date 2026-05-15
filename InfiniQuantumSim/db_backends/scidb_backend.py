@@ -4,6 +4,7 @@ SciDB backend for quantum circuit simulation.
 import os
 import threading
 import uuid
+import weakref
 
 import numpy as np
 from requests.exceptions import HTTPError
@@ -21,6 +22,26 @@ from scidbpy import connect
 from scidbpy.db import Shim
 
 _SCIDB_URL = os.getenv('SCIDB_URL')
+
+
+def _close_db(db):
+    # Release the Shim session, then detach the weakref.finalize callback that
+    # scidb-py registered so the GC doesn't attempt a second release_session
+    # on the now-gone session ID (which would print 404 noise).
+    # Use .values() + .peek() so this works regardless of _registry key format
+    # (changed from (id, counter) tuples to finalize objects in Python 3.13).
+    try:
+        db._shim(Shim.release_session)
+    except Exception:
+        pass
+    for fin in list(weakref.finalize._registry):  # keys are finalize objects in 3.13
+        try:
+            info = fin.peek()
+            if info is not None and info[0] is db:
+                fin.detach()
+                break
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -44,8 +65,7 @@ def _tensor_to_tsv(tensor):
 def _upload_tensors(tensor_uniques):
     # Each tensor needs its own Shim session — the Shim reuses one buffer per
     # session, so a single connection would overwrite the same temp file for
-    # every tensor. no_ops=True skips load_ops() (which ran two slow AFL
-    # queries) while still creating an independent session per tensor.
+    # every tensor. no_ops=True skips load_ops() while still creating an independent session per tensor.
     upload_dbs = []
     uploaded = {}
     for name, tensor in tensor_uniques.items():
@@ -189,6 +209,7 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
 
     def run_contraction():
         temp_arrays = []
+        upload_dbs = []
         try:
             size_dict = path_info.size_dict
             run_id = uuid.uuid1().hex[:12]
@@ -252,6 +273,8 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
         except Exception as e:
             exception[0] = e
         finally:
+            for db in upload_dbs:
+                _close_db(db)
             for temp_name in temp_arrays:
                 try:
                     con._shim(Shim.execute_query, query=f"remove({temp_name})")
