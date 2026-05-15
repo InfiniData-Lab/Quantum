@@ -1,0 +1,48 @@
+{
+    "class": "mlos_bench.environments.composite_env.CompositeEnv",
+    "name": "SciDB Benchmark",
+    "include_tunables": ["mlos_bench/tunables/scidb_tunables.jsonc"],
+    "config": {
+        "tunable_params": ["scidb_query_params", "scidb_server_params"],
+        "children": [
+            {
+                "class": "mlos_bench.environments.local.local_env.LocalEnv",
+                "name": "SciDB Server Config",
+                "config": {
+                    "tunable_params": ["scidb_server_params"],
+                    "const_args": {
+                        "MLOS_PROJECT_ROOT": "/home/bruno/rp/Infinidata-rdbms-simulator",
+                        "PATH": "/home/bruno/rp/Infinidata-rdbms-simulator/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                    },
+                    "run": ["bash $MLOS_PROJECT_ROOT/mlos_bench/scripts/apply_server_config.sh"],
+                    "shell_env_params": [
+                        "mem_array_threshold_mb",
+                        "merge_sort_nstreams",
+                        "execution_threads",
+                        "MLOS_PROJECT_ROOT",
+                        "PATH"
+                    ]
+                }
+            },
+            {
+                "class": "mlos_bench.environments.local.local_env.LocalEnv",
+                "name": "SciDB Query Benchmark",
+                "config": {
+                    "tunable_params": ["scidb_query_params"],
+                    "const_args": {
+                        "MLOS_PROJECT_ROOT": "/home/bruno/rp/Infinidata-rdbms-simulator",
+                        "PATH": "/home/bruno/rp/Infinidata-rdbms-simulator/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                    },
+                    "run": ["python3 $MLOS_PROJECT_ROOT/mlos_bench/scripts/run_benchmark.py"],
+                    "results_stdout_pattern": "(score)=([0-9.]+)",
+                    "shell_env_params": [
+                        "flat_chunk_factor",
+                        "dim_chunk_factor",
+                        "MLOS_PROJECT_ROOT",
+                        "PATH"
+                    ]
+                }
+            }
+        ]
+    }
+}

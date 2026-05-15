@@ -1,0 +1,7 @@
+{
+    "class": "mlos_bench.storage.sql.storage.SqlStorage",
+    "config": {
+        "drivername": "sqlite",
+        "database": "mlos_bench/results/mlos_bench.sqlite"
+    }
+}

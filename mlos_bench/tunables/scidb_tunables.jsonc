@@ -1,0 +1,39 @@
+{
+    // cost:0 = no restart needed (cheap to apply each trial).
+    // cost:1 = requires SciDB restart (applied only when value changes).
+    "scidb_query_params": {
+        "cost": 0,
+        "params": {
+            "flat_chunk_factor": {
+                "type": "float",
+                "range": [0.1, 3.0],
+                "default": 1.0
+            },
+            "dim_chunk_factor": {
+                "type": "float",
+                "range": [0.1, 3.0],
+                "default": 1.0
+            }
+        }
+    },
+    "scidb_server_params": {
+        "cost": 1,
+        "params": {
+            "mem_array_threshold_mb": {
+                "type": "int",
+                "range": [512, 8192],
+                "default": 1024
+            },
+            "merge_sort_nstreams": {
+                "type": "int",
+                "range": [2, 32],
+                "default": 8
+            },
+            "execution_threads": {
+                "type": "int",
+                "range": [2, 16],
+                "default": 4
+            }
+        }
+    }
+}

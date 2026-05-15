@@ -23,6 +23,11 @@ from scidbpy.db import Shim
 
 _SCIDB_URL = os.getenv('SCIDB_URL')
 
+# Tunable chunk-size multipliers for MLOS autotuning (see mlos_tune_scidb.py).
+# mlos_tune_scidb.py monkey-patches these before each trial.
+_FLAT_CHUNK_FACTOR = 1.0
+_DIM_CHUNK_FACTOR = 1.0
+
 
 def _close_db(db):
     # Release the Shim session, then detach the weakref.finalize callback that
@@ -94,13 +99,15 @@ def _tensor_leaf_afl(server_path, tensor, subs):
     ndim = tensor.ndim
     n_nz = int(np.count_nonzero(tensor))
 
+    flat_chunk = max(1, int(n_nz * _FLAT_CHUNK_FACTOR))
     flat_attrs = ", ".join(f"{subs[i]}:int64 NOT NULL" for i in range(ndim))
     flat_schema = (
         f"<{flat_attrs}, re:double NOT NULL, im:double NOT NULL>"
-        f"[_idx_=0:{max(n_nz - 1, 0)}:0:{max(n_nz, 1)}]"
+        f"[_idx_=0:{max(n_nz - 1, 0)}:0:{flat_chunk}]"
     )
     dim_specs = ", ".join(
-        f"{subs[i]}=0:{shape[i] - 1}:0:{max(shape[i], 1)}" for i in range(ndim)
+        f"{subs[i]}=0:{shape[i] - 1}:0:{max(1, int(shape[i] * _DIM_CHUNK_FACTOR))}"
+        for i in range(ndim)
     )
     target_schema = f"<re:double NOT NULL,im:double NOT NULL>[{dim_specs}]"
     return f"redimension(input({flat_schema}, '{server_path}', -2, 'tsv'), {target_schema})"
