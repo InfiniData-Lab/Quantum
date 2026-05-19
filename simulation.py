@@ -1,20 +1,39 @@
+import sys
+import warnings
+
+# 1. Force silence all future warnings matching this pattern
+warnings.filterwarnings(
+    "ignore", 
+    category=FutureWarning, 
+    message=".*In the future `np.object` will be defined.*"
+)
+
 import os, sys, json, datetime
 
 import InfiniQuantumSim.TLtensor as tlt
 
+def _build_iqs_query(qc) -> tuple[str, int, int]:
+    """Transpile to IQS-supported basis, build the IQS circuit, emit SQL.
 
-def qpy_to_quantum_circuit(qpy_path):
-    from qiskit import qpy
+    Returns (query, num_qubits, num_gates). Query generation itself is expensive
+    (opt_einsum path finding) but is NOT counted in the timed runs.
+    """
+    from qiskit import transpile
+    from InfiniQuantumSim.TLtensor import QuantumCircuit as IQSQuantumCircuit, Gate as IQSGate
+    from InfiniQuantumSim.utils import INDICES
 
-    with open(qpy_path, "rb") as f:
-        qc = qpy.load(f)[0]
-
-    iqs = tlt.QuantumCircuit(num_qubits=qc.num_qubits)
-    for instr in qc.data:
+    transpiled = transpile(qc, basis_gates=["u", "cx", "id", "rz", "sx", "x"], optimization_level=3)
+    num_qubits = transpiled.num_qubits
+    estimated = num_qubits + 3 * len(transpiled.data)
+    if estimated >= len(INDICES):
+        # raise RuntimeError(f"circuit exceeds IQS index budget: {estimated} >= {len(INDICES)}")
+        raise Exception(f"circuit exceeds IQS index budget: {estimated} >= {len(INDICES)}")
+    iqs = IQSQuantumCircuit(num_qubits=num_qubits)
+    for instr in transpiled.data:
         op = instr.operation
         if op.name in ("barrier", "measure"):
             continue
-        qubits = [qc.find_bit(q).index for q in instr.qubits]
+        qubits = [transpiled.find_bit(q).index for q in instr.qubits]
         mat = op.to_matrix()
         if len(qubits) == 1:
             tensor = mat
@@ -23,8 +42,35 @@ def qpy_to_quantum_circuit(qpy_path):
         else:
             raise RuntimeError(f"unsupported {op.name} on {len(qubits)} qubits")
         gate_name = f"{op.name}_{id(op)}" if op.params else op.name
-        iqs.add_gate(tlt.Gate(qubits, tensor, name=gate_name, two_qubit_gate=(len(qubits) == 2)))
+        iqs.add_gate(IQSGate(qubits, tensor, name=gate_name, two_qubit_gate=(len(qubits) == 2)))
 
+    # return iqs.to_query(complex=True), num_qubits, len(iqs.gates)
+
+    return iqs
+
+
+def qpy_to_quantum_circuit(qpy_path):
+    from qiskit import qpy
+
+    with open(qpy_path, "rb") as f:
+        qc = qpy.load(f)[0]
+
+    # iqs = tlt.QuantumCircuit(num_qubits=qc.num_qubits)
+    # for instr in qc.data:
+    #     op = instr.operation
+    #     if op.name in ("barrier", "measure"):
+    #         continue
+    #     qubits = [qc.find_bit(q).index for q in instr.qubits]
+    #     mat = op.to_matrix()
+    #     if len(qubits) == 1:
+    #         tensor = mat
+    #     elif len(qubits) == 2:
+    #         tensor = mat.reshape(2, 2, 2, 2)
+    #     else:
+    #         raise RuntimeError(f"unsupported {op.name} on {len(qubits)} qubits")
+    #     gate_name = f"{op.name}_{id(op)}" if op.params else op.name
+    #     iqs.add_gate(tlt.Gate(qubits, tensor, name=gate_name, two_qubit_gate=(len(qubits) == 2)))
+    iqs = _build_iqs_query(qc)
     return iqs
 
 def init_simulation_params():
@@ -57,12 +103,46 @@ def init_test_params():
     return circuit_n_qubits, circuits
 
 
-def save_results_to_json(results, fname = None):
+# def save_results_to_json(results, fname = None):
+#     if fname is None:
+#         fname = datetime.datetime.now().strftime("results/%m%d%y")
+
+#     if fname[-5:] == ".json":
+#          fname = fname[:-5]
+
+#     if os.path.exists(fname + ".json"):
+#         i = 1
+#         while os.path.exists(fname + f"_{i}" + ".json"):
+#             i += 1
+
+#         fname += f"_{i}"
+
+#     fname += ".json"
+#     with open(fname, "w") as file:
+#         json.dump(results, file)
+
+
+import json
+import numpy as np
+import datetime
+import os
+
+def json_converter(obj):
+    if isinstance(obj, np.integer):
+        return int(obj)
+    if isinstance(obj, np.floating):
+        return float(obj)
+    if isinstance(obj, np.ndarray):
+        return obj.tolist()
+    raise TypeError(f"Object of type {type(obj)} is not JSON serializable")
+
+
+def save_results_to_json(results, fname=None):
     if fname is None:
         fname = datetime.datetime.now().strftime("results/%m%d%y")
 
     if fname[-5:] == ".json":
-         fname = fname[:-5]
+        fname = fname[:-5]
 
     if os.path.exists(fname + ".json"):
         i = 1
@@ -72,18 +152,22 @@ def save_results_to_json(results, fname = None):
         fname += f"_{i}"
 
     fname += ".json"
-    with open(fname, "w") as file:
-        json.dump(results, file)
 
+    with open(fname, "w") as file:
+        json.dump(results, file, default=json_converter, indent=2)
+
+from tqdm import tqdm
 
 def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**34, time_limit_seconds=1800, mem_db_only=False, timeout_seconds=15):
     results = {}
     skip_db = []
 
     if mem_db_only:
-         skip_db = ["psql", "ducksql", "umbra", "tiledb", "sqlite", "np-one-shot", "np-mps", "eqc"]
-
-    for cname, circuit in circuits.items():
+        #  skip_db = ["psql", "ducksql", "umbra", "tiledb", "sqlite", "np-one-shot", "np-mps", "eqc"]
+        # skip_db = ["tiledb"]
+        skip_db = ["ducksql", "umbra", "scidb", "tiledb", "np-one-shot", "np-mps", "eqc"]
+        
+    for cname, circuit in tqdm(circuits.items()):
         oom = skip_db
         results[cname] = {}
         for n_qubits in circuit_n_qubits[cname]:
@@ -121,7 +205,6 @@ def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**
     return results
 
 
-
 if __name__ == "__main__":
 
     mem_db_only = False
@@ -136,10 +219,24 @@ if __name__ == "__main__":
         circuit_n_qubits, circuits = init_simulation_params()
         timeout_seconds = 15
     else:
-        jsonl_path = "/home/bruno/rp/InferQ/data/ooc/circuits_qft_3_26.jsonl"
+        # jsonl_path = "test.jsonl"
+        # jsonl_path = "/home/bruno/rp/InferQ/data/ooc/circuits_qft_3_26.jsonl"
+        # jsonl_path = "circuits_small_scidb.jsonl"
+        # jsonl_path = "final_scidb.jsonl"
+        jsonl_path = "large_sparse.jsonl"
         with open(jsonl_path) as f:
             entries = [json.loads(line) for line in f]
-        qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
+        
+        # qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
+        qcs = {}
+        count = 0
+        for e in entries:
+            try:
+                qcs[e["hash"]] = qpy_to_quantum_circuit(e["qpy_path"])
+            except Exception as ex:
+                count += 1
+                print(f"Skipping entry {e['hash']}: {ex}")
+        print(f"Success IQS : {len(entries) - count}")
         circuit_n_qubits = {h: [qc.num_qubits] for h, qc in qcs.items()}
         circuits = {h: (lambda c: lambda _: c.to_dict())(qc) for h, qc in qcs.items()}
         timeout_seconds = 1800
