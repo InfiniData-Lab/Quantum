@@ -164,8 +164,8 @@ def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**
 
     if mem_db_only:
         #  skip_db = ["psql", "ducksql", "umbra", "tiledb", "sqlite", "np-one-shot", "np-mps", "eqc"]
-        # skip_db = ["tiledb"]
-        skip_db = ["ducksql", "umbra", "scidb", "tiledb", "np-one-shot", "np-mps", "eqc"]
+        skip_db = ["tiledb"]
+        # skip_db = ["ducksql", "umbra", "scidb", "tiledb", "np-one-shot", "np-mps", "eqc"]
         
     for cname, circuit in tqdm(circuits.items()):
         oom = skip_db
@@ -219,11 +219,7 @@ if __name__ == "__main__":
         circuit_n_qubits, circuits = init_simulation_params()
         timeout_seconds = 15
     else:
-        # jsonl_path = "test.jsonl"
-        # jsonl_path = "/home/bruno/rp/InferQ/data/ooc/circuits_qft_3_26.jsonl"
-        # jsonl_path = "circuits_small_scidb.jsonl"
-        # jsonl_path = "final_scidb.jsonl"
-        jsonl_path = "large_sparse.jsonl"
+        jsonl_path = "final_scidb.jsonl"
         with open(jsonl_path) as f:
             entries = [json.loads(line) for line in f]
         
