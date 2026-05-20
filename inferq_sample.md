@@ -21,4 +21,4 @@ Run simulation
 python simulation.py test
 
 Plots
-python analyze_db_benchmark.py results\results_inferq.json final_scidb.jsonl
+python analyze_db_benchmark.py results\final_box_pc_scidb_results.json final_scidb.jsonl
