@@ -1,8 +1,10 @@
 # VLDB'25 vision paper "Quantum Data Management in the Noisy Intermediate-Scale Quantum Era"
 
+We reproduce the results of this paper as a baseline for comparison against our own work.
+
 This repository contains the research and associated works related to the VLDB 2025 vision paper, ["Quantum Data Management in the NISQ Era"](https://arxiv.org/pdf/2409.14111).
 
-It includes supplementary materials, detailed experimental settings, and comprehensive results, particularly in **Appendices B3 and B4** of our [technical report](technical_report.pdf).
+It includes supplementary materials, detailed experimental settings, and comprehensive results, particularly in **Appendices B3 and B4** of the [technical report](technical_report.pdf).
 This repository serves as a resource for researchers interested in **the intersection of classical database technologies and quantum computing**.
 
 # Citation
