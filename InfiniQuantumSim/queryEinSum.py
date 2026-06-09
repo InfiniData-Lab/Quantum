@@ -1,12 +1,66 @@
 import tracemalloc
 import gc
 import os
+import threading
 from timeit import default_timer as timer
 import opt_einsum as oe
 import numpy as np
 import sqlite3
 from dotenv import load_dotenv
 load_dotenv()
+
+_docker_client = None
+
+def _get_docker_client():
+    global _docker_client
+    if _docker_client is None:
+        import docker
+        _docker_client = docker.from_env()
+    return _docker_client
+
+
+class ContainerMemTracker:
+    """Track peak working-set memory of a Docker container around a query."""
+
+    def __init__(self, container_name: str):
+        self._name = container_name
+        self._peak = 0
+        self._stop = threading.Event()
+        self._thread = None
+
+    @staticmethod
+    def _net_usage(stats: dict) -> int:
+        mem = stats.get("memory_stats", {})
+        usage = mem.get("usage", 0)
+        # inactive_file is reclaimable page cache; subtract for working-set
+        s = mem.get("stats", {})
+        inactive = s.get("inactive_file", s.get("cache", 0))
+        return max(0, usage - inactive)
+
+    def _poll(self):
+        try:
+            container = _get_docker_client().containers.get(self._name)
+            for stat in container.stats(stream=True, decode=True):
+                if self._stop.is_set():
+                    break
+                usage = self._net_usage(stat)
+                if usage > self._peak:
+                    self._peak = usage
+        except Exception:
+            pass
+
+    def start(self):
+        self._peak = 0
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._poll, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> int:
+        """Return absolute peak working-set memory in bytes observed during the query."""
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=5)
+        return self._peak
 
 import InfiniQuantumSim.sql_commands as sqlC
 import InfiniQuantumSim.TLtensor as tlt
@@ -28,7 +82,7 @@ def connect_and_setup_db(db: str = "sqlite"):
             import psycopg2 as psql
             con = psql.connect(
                 user=os.getenv('POSTGRES_USER', 'postgres'),
-                password=os.getenv('POSTGRES_PASSWORD', 'password'),
+                password=os.getenv('POSTGRES_PASSWORD', 'postgres'),
                 database=os.getenv('POSTGRES_DB', 'postgres'),
                 host=os.getenv('POSTGRES_HOST', 'localhost'),
                 port=os.getenv('POSTGRES_PORT', '5432')
@@ -72,31 +126,32 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
     eqc_contr_mems = []
     eqc_contr_times = []
 
-    tracemalloc.start()
-    for _ in range(n_runs):
-        tic = timer()
-        tracemalloc.clear_traces()
-        mem_tic, _ = tracemalloc.get_traced_memory()
-        tensor_definitions = sqlC.var_list_to_sql(tensors)
-        _, mem_toc = tracemalloc.get_traced_memory()
-        toc = timer()
-        eqc_tensor_mems.append(mem_toc - mem_tic)
-        eqc_tensor_times.append(toc - tic)
-        tracemalloc.clear_traces()
-        
-        tic = timer()
-        tracemalloc.clear_traces()
-        mem_tic, _ = tracemalloc.get_traced_memory()
-        contraction = sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info)
-        _, mem_toc = tracemalloc.get_traced_memory()
-        toc = timer()
-        eqc_contr_mems.append(mem_toc - mem_tic)
-        eqc_contr_times.append(toc - tic)
-        tracemalloc.clear_traces()
+    if "eqc" not in skip_db:
+        tracemalloc.start()
+        for _ in range(n_runs):
+            tic = timer()
+            tracemalloc.clear_traces()
+            mem_tic, _ = tracemalloc.get_traced_memory()
+            tensor_definitions = sqlC.var_list_to_sql(tensors)
+            _, mem_toc = tracemalloc.get_traced_memory()
+            toc = timer()
+            eqc_tensor_mems.append(mem_toc - mem_tic)
+            eqc_tensor_times.append(toc - tic)
+            tracemalloc.clear_traces()
 
-        query = tensor_definitions + ")" + contraction.replace("WITH", ",")
+            tic = timer()
+            tracemalloc.clear_traces()
+            mem_tic, _ = tracemalloc.get_traced_memory()
+            contraction = sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info)
+            _, mem_toc = tracemalloc.get_traced_memory()
+            toc = timer()
+            eqc_contr_mems.append(mem_toc - mem_tic)
+            eqc_contr_times.append(toc - tic)
+            tracemalloc.clear_traces()
 
-    tracemalloc.stop()
+            query = tensor_definitions + ")" + contraction.replace("WITH", ",")
+
+        tracemalloc.stop()
 
     result = {"sqlite": {}, "psql": {}, "ducksql": {}, "umbra": {}, "scidb": {}, "tiledb": {}, "eqc": {"tensor": {"memory": eqc_tensor_mems, "time": eqc_tensor_times}, "contraction": {"memory": eqc_contr_mems, "time": eqc_contr_times}}}
     if "sqlite" not in skip_db:
@@ -175,29 +230,27 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
             con.close()
             result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
         else:
-            tracemalloc.start()
+            psql_tracker = ContainerMemTracker(os.getenv('PSQL_CONTAINER', 'postgres'))
             timeout_count = 0
-            
+
             for run_idx in range(n_runs):
+                psql_tracker.start()
                 tic = timer()
-                mem_tic, _ = tracemalloc.get_traced_memory()
-                
+
                 contr_result = contraction_eval_psql(query, cur, con, timeout=timeout_seconds)
-                
+
+                toc = timer()
+                mem_peak = psql_tracker.stop()
+
                 if contr_result is None:
                     # Timeout on this run
                     timeout_count += 1
                     if timeout_count >= 3:  # Skip after 3 consecutive timeouts
                         break
                     continue
-                
-                _, mem_toc = tracemalloc.get_traced_memory()
-                toc = timer()
-                psql_mems.append(mem_toc - mem_tic)
-                psql_times.append(toc - tic)
-                tracemalloc.clear_traces()
 
-            tracemalloc.stop()
+                psql_mems.append(mem_peak)
+                psql_times.append(toc - tic)
 
             cur.close()
             con.close()
@@ -283,14 +336,17 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
             con.close()
             result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
         else:
-            tracemalloc.start()
+            umbra_tracker = ContainerMemTracker(os.getenv('UMBRA_CONTAINER', 'umbra'))
             timeout_count = 0
 
             for run_idx in range(n_runs):
+                umbra_tracker.start()
                 tic = timer()
-                mem_tic, _ = tracemalloc.get_traced_memory()
 
                 contr_result = contraction_eval_umbra(query, cur, con, timeout=timeout_seconds)
+
+                toc = timer()
+                mem_peak = umbra_tracker.stop()
 
                 if contr_result is None:
                     # Timeout on this run
@@ -299,13 +355,8 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                         break
                     continue
 
-                _, mem_toc = tracemalloc.get_traced_memory()
-                toc = timer()
-                umbra_mems.append(mem_toc - mem_tic)
+                umbra_mems.append(mem_peak)
                 umbra_times.append(toc - tic)
-                tracemalloc.clear_traces()
-
-            tracemalloc.stop()
 
             cur.close()
             con.close()
@@ -384,14 +435,17 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
         if contr_result is None:
             result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
         else:
-            tracemalloc.start()
+            scidb_tracker = ContainerMemTracker(os.getenv('SCIDB_CONTAINER', 'scidb'))
             timeout_count = 0
 
             for _ in range(n_runs):
+                scidb_tracker.start()
                 tic = timer()
-                mem_tic, _ = tracemalloc.get_traced_memory()
 
                 contr_result = contraction_eval_scidb(einstein, parameters, tensors, path_info, con, timeout=timeout_seconds)
+
+                toc = timer()
+                mem_peak = scidb_tracker.stop()
 
                 if contr_result is None:
                     timeout_count += 1
@@ -399,13 +453,8 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                         break
                     continue
 
-                _, mem_toc = tracemalloc.get_traced_memory()
-                toc = timer()
-                scidb_mems.append(mem_toc - mem_tic)
+                scidb_mems.append(mem_peak)
                 scidb_times.append(toc - tic)
-                tracemalloc.clear_traces()
-
-            tracemalloc.stop()
 
             if scidb_times:
                 result["scidb"] = {

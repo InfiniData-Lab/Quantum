@@ -16,7 +16,7 @@ import InfiniQuantumSim.db_backends.scidb_backend as scidb_backend
 from simulation import qpy_to_quantum_circuit, simulation_benchmark
 
 RESULTS_FILE = Path("mlos_bench/results/output.json")
-JSONL_PATH   = Path("/home/bruno/rp/InferQ/data/ooc/circuits_mlos_scidb.jsonl")
+JSONL_PATH   = Path("/home/bruno/Desktop/rp/InferQ/data/ooc/circuits_mlos_scidb.jsonl")
 
 
 def load_circuits():

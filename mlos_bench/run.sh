@@ -16,4 +16,4 @@ if [[ -z "${SCIDB_CONTAINER:-}" ]]; then
     fi
 fi
 
-mlos_bench --config mlos_bench/cli.jsonc "$@"
+python3 mlos_bench/scripts/run_mlos.py --config mlos_bench/cli.jsonc "$@"

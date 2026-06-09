@@ -11,8 +11,8 @@
                 "config": {
                     "tunable_params": ["scidb_server_params"],
                     "const_args": {
-                        "MLOS_PROJECT_ROOT": "/home/bruno/rp/Infinidata-rdbms-simulator",
-                        "PATH": "/home/bruno/rp/Infinidata-rdbms-simulator/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                        "MLOS_PROJECT_ROOT": "/home/bruno/Desktop/rp/Infinidata-rdbms-simulator",
+                        "PATH": "/home/bruno/Desktop/rp/Infinidata-rdbms-simulator/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
                     },
                     "run": ["bash $MLOS_PROJECT_ROOT/mlos_bench/scripts/apply_server_config.sh"],
                     "shell_env_params": [
@@ -30,8 +30,8 @@
                 "config": {
                     "tunable_params": ["scidb_query_params"],
                     "const_args": {
-                        "MLOS_PROJECT_ROOT": "/home/bruno/rp/Infinidata-rdbms-simulator",
-                        "PATH": "/home/bruno/rp/Infinidata-rdbms-simulator/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                        "MLOS_PROJECT_ROOT": "/home/bruno/Desktop/rp/Infinidata-rdbms-simulator",
+                        "PATH": "/home/bruno/Desktop/rp/Infinidata-rdbms-simulator/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
                     },
                     "run": ["python3 $MLOS_PROJECT_ROOT/mlos_bench/scripts/run_benchmark.py"],
                     "results_stdout_pattern": "(score)=([0-9.]+)",

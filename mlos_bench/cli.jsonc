@@ -1,7 +1,7 @@
 {
     // Single entry point — pass only this file via --config.
     // All other configs are referenced by path from here.
-    "experiment_id": "scidb_chunk_tuning",
+    "experiment_id": "scidb_chunk_tuning_v2",
     "environment": "mlos_bench/environments/scidb_env.jsonc",
     "optimizer": "mlos_bench/optimizer/smac.jsonc",
     "storage": "mlos_bench/storage/sqlite.jsonc"

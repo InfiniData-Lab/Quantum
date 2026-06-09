@@ -4,3 +4,7 @@ __pycache__
 
 infiniquantumsim.egg-info/
 results/
+
+mlos_bench/results/
+mlos_bench/results_old/
+plots/

@@ -29,17 +29,17 @@ def qpy_to_quantum_circuit(qpy_path):
 
 def init_simulation_params():
     circuit_n_qubits = {
-        'W': range(5,35),
-        'QFT': range(5,25),
-        'GHZ': range(5,35),
-        'QPE': range(5,19)
+        # 'W': range(5,35),
+        'QFT': range(3,40),
+        # 'GHZ': range(5,35),
+        # 'QPE': range(5,19)
     } 
 
     circuits = {
-        'GHZ': tlt.generate_ghz_circuit, 
-        'W': tlt.generate_w_circuit,
+        # 'GHZ': tlt.generate_ghz_circuit, 
+        # 'W': tlt.generate_w_circuit,
         'QFT': tlt.generate_qft_circuit,
-        'QPE': tlt.generate_qpe_circuit,
+        # 'QPE': tlt.generate_qpe_circuit,
     }
 
     return circuit_n_qubits, circuits
@@ -75,13 +75,15 @@ def save_results_to_json(results, fname = None):
     with open(fname, "w") as file:
         json.dump(results, file)
 
+    return fname
 
-def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**34, time_limit_seconds=1800, mem_db_only=False, timeout_seconds=15):
+
+def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**34, time_limit_seconds=1800, mem_db_only=False, timeout_seconds=15, output_fname=None):
     results = {}
     skip_db = []
 
     if mem_db_only:
-         skip_db = ["psql", "ducksql", "umbra", "tiledb", "sqlite", "np-one-shot", "np-mps", "eqc"]
+         skip_db = ["ducksql", "tiledb", "np-one-shot", "np-mps", "eqc"]
 
     for cname, circuit in circuits.items():
         oom = skip_db
@@ -93,7 +95,7 @@ def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**
 
             results[cname][n_qubits] = qc.benchmark_ciruit_performance(n_runs, oom = oom,timeout_seconds=timeout_seconds)
             for method in results[cname][n_qubits].keys():
-                if method in oom or method == "eqc":
+                if method in oom:
                         continue
                 method_result = results[cname][n_qubits][method]
                 mem_data = method_result.get("memory")
@@ -115,9 +117,14 @@ def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**
                 elif tim_avg >= time_limit_seconds:
                         print(f'{method} kicked out due to time limitations!\n')
                         oom.append(method)
-                        
-        print(cname + " done!")
-    
+
+            print(cname + " " + str(n_qubits) + " done!")
+
+            if output_fname is not None:
+                with open(output_fname, "w") as file:
+                    json.dump(results, file)
+
+
     return results
 
 
@@ -134,15 +141,16 @@ if __name__ == "__main__":
 
     if len(sys.argv) > 1 and sys.argv[1] != "test":
         circuit_n_qubits, circuits = init_simulation_params()
-        timeout_seconds = 15
+        timeout_seconds = 1800
     else:
-        jsonl_path = "/home/bruno/rp/InferQ/data/ooc/circuits_qft_3_26.jsonl"
-        with open(jsonl_path) as f:
-            entries = [json.loads(line) for line in f]
-        qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
-        circuit_n_qubits = {h: [qc.num_qubits] for h, qc in qcs.items()}
-        circuits = {h: (lambda c: lambda _: c.to_dict())(qc) for h, qc in qcs.items()}
+        # jsonl_path = "/home/bruno/Desktop/rp/InferQ/data/ooc/qft.jsonl"
+        # with open(jsonl_path) as f:
+        #     entries = [json.loads(line) for line in f]
+        # qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
+        # circuit_n_qubits = {h: [qc.num_qubits] for h, qc in qcs.items()}
+        # circuits = {h: (lambda c: lambda _: c.to_dict())(qc) for h, qc in qcs.items()}
+        circuit_n_qubits, circuits = init_simulation_params()
         timeout_seconds = 1800
 
-    results = simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_db_only=mem_db_only, timeout_seconds=timeout_seconds)
-    save_results_to_json(results)
+    output_fname = save_results_to_json({})
+    simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_db_only=mem_db_only, timeout_seconds=timeout_seconds, output_fname=output_fname)
