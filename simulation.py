@@ -30,15 +30,15 @@ def qpy_to_quantum_circuit(qpy_path):
 def init_simulation_params():
     circuit_n_qubits = {
         # 'W': range(5,35),
-        'QFT': range(3,40),
-        # 'GHZ': range(5,35),
+        # 'QFT': range(3,40),
+        'GHZ': range(3,41),
         # 'QPE': range(5,19)
     } 
 
     circuits = {
-        # 'GHZ': tlt.generate_ghz_circuit, 
+        'GHZ': tlt.generate_ghz_circuit, 
         # 'W': tlt.generate_w_circuit,
-        'QFT': tlt.generate_qft_circuit,
+        # 'QFT': tlt.generate_qft_circuit,
         # 'QPE': tlt.generate_qpe_circuit,
     }
 
@@ -143,13 +143,13 @@ if __name__ == "__main__":
         circuit_n_qubits, circuits = init_simulation_params()
         timeout_seconds = 1800
     else:
-        # jsonl_path = "/home/bruno/Desktop/rp/InferQ/data/ooc/qft.jsonl"
-        # with open(jsonl_path) as f:
-        #     entries = [json.loads(line) for line in f]
-        # qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
-        # circuit_n_qubits = {h: [qc.num_qubits] for h, qc in qcs.items()}
-        # circuits = {h: (lambda c: lambda _: c.to_dict())(qc) for h, qc in qcs.items()}
-        circuit_n_qubits, circuits = init_simulation_params()
+        jsonl_path = "/home/bruno/Desktop/rp/InferQ/data/ooc/qft.jsonl"
+        with open(jsonl_path) as f:
+            entries = [json.loads(line) for line in f]
+        qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
+        circuit_n_qubits = {h: [qc.num_qubits] for h, qc in qcs.items()}
+        circuits = {h: (lambda c: lambda _: c.to_dict())(qc) for h, qc in qcs.items()}
+        # circuit_n_qubits, circuits = init_simulation_params()
         timeout_seconds = 1800
 
     output_fname = save_results_to_json({})

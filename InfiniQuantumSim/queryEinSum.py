@@ -9,48 +9,79 @@ import sqlite3
 from dotenv import load_dotenv
 load_dotenv()
 
-_docker_client = None
+import subprocess
+import json as _json
 
-def _get_docker_client():
-    global _docker_client
-    if _docker_client is None:
-        import docker
-        _docker_client = docker.from_env()
-    return _docker_client
+
+def _resolve_cgroup_dir(container_name: str) -> str:
+    """Resolve the cgroup v2 directory for a running Docker container."""
+    out = subprocess.check_output(
+        ["docker", "inspect", container_name],
+        stderr=subprocess.DEVNULL,
+    ).decode()
+    info = _json.loads(out)[0]
+    cid = info["Id"]
+    pid = info["State"]["Pid"]
+
+    for c in (
+        f"/sys/fs/cgroup/system.slice/docker-{cid}.scope",
+        f"/sys/fs/cgroup/docker/{cid}",
+    ):
+        if os.path.isfile(os.path.join(c, "memory.current")):
+            return c
+
+    with open(f"/proc/{pid}/cgroup") as f:
+        for line in f:
+            parts = line.strip().split(":", 2)
+            if len(parts) == 3:
+                full = f"/sys/fs/cgroup{parts[2]}"
+                if os.path.isfile(os.path.join(full, "memory.current")):
+                    return full
+    raise RuntimeError(f"could not resolve cgroup for container {container_name!r}")
 
 
 class ContainerMemTracker:
-    """Track peak working-set memory of a Docker container around a query."""
+    """Track peak working-set memory of a Docker container by polling cgroup v2.
 
-    def __init__(self, container_name: str):
+    Reads ``memory.current`` minus ``inactive_file`` (the "working set" definition
+    that ``docker stats`` reports), polling at a millisecond cadence from a
+    background thread. This bypasses the Docker daemon's ~1 Hz stats throttle, so
+    even sub-second queries get usable samples.
+    """
+
+    DEFAULT_POLL_INTERVAL = 0.002
+
+    def __init__(self, container_name: str, poll_interval: float = DEFAULT_POLL_INTERVAL):
         self._name = container_name
+        self._poll_interval = poll_interval
         self._peak = 0
         self._stop = threading.Event()
         self._thread = None
+        cgdir = _resolve_cgroup_dir(container_name)
+        self._cur_path = os.path.join(cgdir, "memory.current")
+        self._stat_path = os.path.join(cgdir, "memory.stat")
 
-    @staticmethod
-    def _net_usage(stats: dict) -> int:
-        mem = stats.get("memory_stats", {})
-        usage = mem.get("usage", 0)
-        # inactive_file is reclaimable page cache; subtract for working-set
-        s = mem.get("stats", {})
-        inactive = s.get("inactive_file", s.get("cache", 0))
+    def _read_working_set(self) -> int:
+        with open(self._cur_path) as f:
+            usage = int(f.read().strip())
+        inactive = 0
+        with open(self._stat_path) as f:
+            for line in f:
+                if line.startswith("inactive_file "):
+                    inactive = int(line.split()[1])
+                    break
         return max(0, usage - inactive)
 
     def _poll(self):
-        try:
-            container = _get_docker_client().containers.get(self._name)
-            for stat in container.stats(stream=True, decode=True):
-                if self._stop.is_set():
-                    break
-                usage = self._net_usage(stat)
-                if usage > self._peak:
-                    self._peak = usage
-        except Exception:
-            pass
+        interval = self._poll_interval
+        while not self._stop.is_set():
+            ws = self._read_working_set()
+            if ws > self._peak:
+                self._peak = ws
+            self._stop.wait(interval)
 
     def start(self):
-        self._peak = 0
+        self._peak = self._read_working_set()
         self._stop.clear()
         self._thread = threading.Thread(target=self._poll, daemon=True)
         self._thread.start()
@@ -60,6 +91,9 @@ class ContainerMemTracker:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=5)
+        ws = self._read_working_set()
+        if ws > self._peak:
+            self._peak = ws
         return self._peak
 
 import InfiniQuantumSim.sql_commands as sqlC
@@ -126,13 +160,17 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
     eqc_contr_mems = []
     eqc_contr_times = []
 
+    tensor_definitions = sqlC.var_list_to_sql(tensors)
+    contraction = sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info)
+    query = tensor_definitions + ")" + contraction.replace("WITH", ",")
+
     if "eqc" not in skip_db:
         tracemalloc.start()
         for _ in range(n_runs):
             tic = timer()
             tracemalloc.clear_traces()
             mem_tic, _ = tracemalloc.get_traced_memory()
-            tensor_definitions = sqlC.var_list_to_sql(tensors)
+            sqlC.var_list_to_sql(tensors)
             _, mem_toc = tracemalloc.get_traced_memory()
             toc = timer()
             eqc_tensor_mems.append(mem_toc - mem_tic)
@@ -142,14 +180,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
             tic = timer()
             tracemalloc.clear_traces()
             mem_tic, _ = tracemalloc.get_traced_memory()
-            contraction = sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info)
+            sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info)
             _, mem_toc = tracemalloc.get_traced_memory()
             toc = timer()
             eqc_contr_mems.append(mem_toc - mem_tic)
             eqc_contr_times.append(toc - tic)
             tracemalloc.clear_traces()
-
-            query = tensor_definitions + ")" + contraction.replace("WITH", ",")
 
         tracemalloc.stop()
 
@@ -209,7 +245,8 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 }
             else:
                 result["sqlite"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
-            
+
+            del contr_result
             gc.collect()
     else:
         result['sqlite'] = {"time": None, "memory": None, "iterations": None}
@@ -265,7 +302,8 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 }
             else:
                 result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
-            
+
+            del contr_result
             gc.collect()
     else:
         result["psql"] = {"time": None, "memory": None, "non-zero": None}
@@ -316,6 +354,7 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
             else:
                 result["ducksql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
 
+            del contr_result
             gc.collect()
     else:
         result["ducksql"] = {"time": None, "memory": None, "non-zero": None}
@@ -372,6 +411,7 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
             else:
                 result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
 
+            del contr_result
             gc.collect()
     else:
         result["umbra"] = {"time": None, "memory": None, "non-zero": None}
@@ -419,6 +459,7 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
             else:
                 result["tiledb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
 
+            del contr_result
             gc.collect()
     else:
         result["tiledb"] = {"time": None, "memory": None, "iterations": None}
@@ -461,16 +502,19 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "runs": len(scidb_times),
                     "time": scidb_times,
                     "memory": scidb_mems,
-                    "non-zero": int(np.count_nonzero(contr_result)),
+                    "non-zero": len(contr_result),
                     "timeout": timeout_count > 0,
                 }
             else:
                 result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
 
+            del contr_result
             gc.collect()
     else:
         result["scidb"] = {"time": None, "memory": None, "iterations": None}
 
+    del query, tensor_definitions, contraction
+    gc.collect()
     return result
 
 

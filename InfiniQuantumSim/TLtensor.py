@@ -356,7 +356,11 @@ class QuantumCircuit:
                 case "tiledb":
                     result = qes.contraction_eval_tiledb(einstein, parameters, self.tensor_uniques, path_info)
                 case "scidb":
-                    result = qes.contraction_eval_scidb(einstein, parameters, self.tensor_uniques, path_info)
+                    self.con, _ = qes.connect_and_setup_db("scidb")
+                    sparse_result = qes.contraction_eval_scidb(einstein, parameters, self.tensor_uniques, path_info, self.con)
+                    result = np.zeros((2,) * self.num_qubits, dtype=complex)
+                    for coords, val in sparse_result.items():
+                        result[coords] = val
                 case "psql":
                     result = qes.contraction_eval_psql(query, self.con, self.cur)
                     result = sql_to_np(result, (2,)*self.num_qubits, complex_flag=True)

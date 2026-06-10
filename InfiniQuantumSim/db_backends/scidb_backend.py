@@ -183,16 +183,20 @@ def build_afl_contraction(einstein, parameters, tensor_uniques, path_info, uploa
 # Result parsing
 # ---------------------------------------------------------------------------
 
-def _parse_result(rows, subs, size_dict):
-    # Parse iquery_readlines output into a numpy complex array.
-    shape = tuple(size_dict[c] for c in subs) if subs else ()
-    result = np.zeros(shape, dtype=complex)
+def _parse_result(rows, subs):
+    # Parse iquery_readlines output into a sparse {coords: value} dict.
+    # SciDB only materialises cells that exist, so the Python-side result must
+    # stay proportional to the non-zero count too — a dense 2^n_qubits array
+    # OOMs past ~30 qubits even when the state has only a couple amplitudes.
+    result = {}
 
     if not subs:
         if rows:
             parts = rows[0] if isinstance(rows[0], list) else [rows[0]]
             if len(parts) >= 2:
-                result[()] = complex(float(parts[0]), float(parts[1]))
+                val = complex(float(parts[0]), float(parts[1]))
+                if val != 0:
+                    result[()] = val
         return result
 
     n_dims = len(subs)
@@ -202,15 +206,19 @@ def _parse_result(rows, subs, size_dict):
             continue
         try:
             coords = tuple(int(parts[i]) for i in range(n_dims))
-            result[coords] = complex(float(parts[n_dims]), float(parts[n_dims + 1]))
+            val = complex(float(parts[n_dims]), float(parts[n_dims + 1]))
         except (ValueError, IndexError):
             continue
+        if val != 0:
+            result[coords] = val
 
     return result
 
 
 def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con, timeout=None):
-    # Evaluate a tensor-network contraction using SciDB in a single AFL query.
+    # Evaluate a tensor-network contraction using SciDB.
+    # Returns a sparse {coords: complex} dict of non-zero amplitudes
+    # (None on timeout), never a dense state vector.
     result_data = [None]
     exception = [None]
 
@@ -218,7 +226,6 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
         temp_arrays = []
         upload_dbs = []
         try:
-            size_dict = path_info.size_dict
             run_id = uuid.uuid1().hex[:12]
 
             uploaded_files, upload_dbs = _upload_tensors(tensor_uniques)
@@ -269,8 +276,7 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
                 query = final_expr
 
             rows = con.iquery_readlines(query)
-            safe_size_dict = {_safe_id(c): v for c, v in size_dict.items()}
-            result_data[0] = _parse_result(rows, final_sub, safe_size_dict)
+            result_data[0] = _parse_result(rows, final_sub)
 
         except HTTPError as e:
             if e.response is not None and e.response.status_code == 502:
