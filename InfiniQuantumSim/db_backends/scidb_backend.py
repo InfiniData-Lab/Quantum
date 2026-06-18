@@ -215,10 +215,23 @@ def _parse_result(rows, subs):
     return result
 
 
-def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con, timeout=None):
+def _count_result(con, query):
+    # Count cells server-side: transferring the dense result (>10 GB of TSV
+    # for a 24-qubit state) through the Shim just to count it dominated both
+    # the timed path and the server's disk/memory, so only a single number
+    # leaves SciDB.
+    rows = con.iquery_readlines(f"aggregate({query}, count(*) as _c)")
+    if not rows:
+        return 0
+    parts = rows[0] if isinstance(rows[0], list) else [rows[0]]
+    return int(parts[0])
+
+
+def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con, timeout=None, count_only=False):
     # Evaluate a tensor-network contraction using SciDB.
-    # Returns a sparse {coords: complex} dict of non-zero amplitudes
-    # (None on timeout), never a dense state vector.
+    # Returns a sparse {coords: complex} dict of non-zero amplitudes — or just
+    # their count when count_only is True — (None on timeout), never a dense
+    # state vector.
     result_data = [None]
     exception = [None]
 
@@ -275,8 +288,11 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
             else:
                 query = final_expr
 
-            rows = con.iquery_readlines(query)
-            result_data[0] = _parse_result(rows, final_sub)
+            if count_only:
+                result_data[0] = _count_result(con, query)
+            else:
+                rows = con.iquery_readlines(query)
+                result_data[0] = _parse_result(rows, final_sub)
 
         except HTTPError as e:
             if e.response is not None and e.response.status_code == 502:

@@ -98,6 +98,10 @@ def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**
                 if method in oom:
                         continue
                 method_result = results[cname][n_qubits][method]
+                if isinstance(method_result, dict) and method_result.get("oom"):
+                        print(f'{method} kicked out because the database ran out of memory!\n')
+                        oom.append(method)
+                        continue
                 mem_data = method_result.get("memory")
                 tim_data = method_result.get("time")
                 if mem_data is None or tim_data is None:
@@ -137,19 +141,19 @@ if __name__ == "__main__":
              mem_db_only = True
              
     
-    n_runs = 10
+    n_runs = 5
 
     if len(sys.argv) > 1 and sys.argv[1] != "test":
         circuit_n_qubits, circuits = init_simulation_params()
         timeout_seconds = 1800
     else:
-        jsonl_path = "/home/bruno/Desktop/rp/InferQ/data/ooc/qft.jsonl"
-        with open(jsonl_path) as f:
-            entries = [json.loads(line) for line in f]
-        qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
-        circuit_n_qubits = {h: [qc.num_qubits] for h, qc in qcs.items()}
-        circuits = {h: (lambda c: lambda _: c.to_dict())(qc) for h, qc in qcs.items()}
-        # circuit_n_qubits, circuits = init_simulation_params()
+        # jsonl_path = "/home/bruno/Desktop/rp/InferQ/data/ooc/qft.jsonl"
+        # with open(jsonl_path) as f:
+        #     entries = [json.loads(line) for line in f]
+        # qcs = {e["hash"]: qpy_to_quantum_circuit(e["qpy_path"]) for e in entries}
+        # circuit_n_qubits = {h: [qc.num_qubits] for h, qc in qcs.items()}
+        # circuits = {h: (lambda c: lambda _: c.to_dict())(qc) for h, qc in qcs.items()}
+        circuit_n_qubits, circuits = init_simulation_params()
         timeout_seconds = 1800
 
     output_fname = save_results_to_json({})

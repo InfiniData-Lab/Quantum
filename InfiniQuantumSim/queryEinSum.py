@@ -154,6 +154,23 @@ def change_page_size_sqlite(con, cur, size: int):
     cur.execute('VACUUM;')
     con.commit()
 
+_OOM = object()  # sentinel: the database ran out of memory executing the query
+
+
+def _eval_or_oom(eval_fn, *args, **kwargs):
+    # The contraction itself can exhaust the server's memory budget (Umbra
+    # raises ProgramLimitExceeded "unable to allocate memory", SQLite an
+    # OperationalError "out of memory"). Record that as a per-backend result
+    # instead of letting it kill the whole benchmark sweep.
+    try:
+        return eval_fn(*args, **kwargs)
+    except Exception as e:
+        msg = str(e).lower()
+        if "unable to allocate memory" in msg or "out of memory" in msg:
+            return _OOM
+        raise
+
+
 def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: int, skip_db: list = [], p_size = None, timeout_seconds=None):
     eqc_tensor_mems = []
     eqc_tensor_times = []
@@ -161,7 +178,10 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
     eqc_contr_times = []
 
     tensor_definitions = sqlC.var_list_to_sql(tensors)
-    contraction = sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info)
+    # order_by=False: results are only counted, never read back, so sorting
+    # the dense output server-side is pure overhead (and a major memory
+    # consumer at high qubit counts).
+    contraction = sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info, order_by=False)
     query = tensor_definitions + ")" + contraction.replace("WITH", ",")
 
     if "eqc" not in skip_db:
@@ -180,7 +200,7 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
             tic = timer()
             tracemalloc.clear_traces()
             mem_tic, _ = tracemalloc.get_traced_memory()
-            sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info)
+            sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info, order_by=False)
             _, mem_toc = tracemalloc.get_traced_memory()
             toc = timer()
             eqc_contr_mems.append(mem_toc - mem_tic)
@@ -192,7 +212,9 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
     result = {"sqlite": {}, "psql": {}, "ducksql": {}, "umbra": {}, "scidb": {}, "tiledb": {}, "eqc": {"tensor": {"memory": eqc_tensor_mems, "time": eqc_tensor_times}, "contraction": {"memory": eqc_contr_mems, "time": eqc_contr_times}}}
     if "sqlite" not in skip_db:
         ## one-shot SQLite performance
-        con = sqlite3.connect(':memory:', check_same_thread=False)
+        # In-memory DB so SQLite runs entirely in-process; memory is traced
+        # with tracemalloc like the other in-process backends.
+        con = sqlite3.connect(":memory:", check_same_thread=False)
         cur = con.cursor()
 
         if p_size is not None:
@@ -202,12 +224,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
         sqlite_times = []
 
         # Initial test run to check if query completes
-        contr_result = contraction_eval_sqlite(query, con, cur, timeout=timeout_seconds)
+        contr_result = _eval_or_oom(contraction_eval_sqlite, query, con, cur, timeout=timeout_seconds, count_only=True)
 
-        if contr_result is None:
-            # Timeout occurred on first run
+        if contr_result is None or contr_result is _OOM:
+            # Timeout or DB out-of-memory on first run
             con.close()
-            result["sqlite"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+            result["sqlite"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": contr_result is None, "oom": contr_result is _OOM}
         else:
             tracemalloc.start()
             timeout_count = 0
@@ -216,7 +238,10 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 tic = timer()
                 mem_tic, _ = tracemalloc.get_traced_memory()
 
-                contr_result = contraction_eval_sqlite(query, con, cur, timeout=timeout_seconds)
+                contr_result = _eval_or_oom(contraction_eval_sqlite, query, con, cur, timeout=timeout_seconds, count_only=True)
+
+                if contr_result is _OOM:
+                    break
 
                 if contr_result is None:
                     # Timeout on this run
@@ -232,6 +257,7 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 tracemalloc.clear_traces()
 
             tracemalloc.stop()
+
             con.commit()
             con.close()
 
@@ -240,11 +266,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "runs": len(sqlite_times),
                     "time": sqlite_times,
                     "memory": sqlite_mems,
-                    "non-zero": len(contr_result),
-                    "timeout": timeout_count > 0
+                    "non-zero": None if contr_result is _OOM else contr_result,
+                    "timeout": timeout_count > 0,
+                    "oom": contr_result is _OOM
                 }
             else:
-                result["sqlite"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+                result["sqlite"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
 
             del contr_result
             gc.collect()
@@ -259,13 +286,13 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
         psql_times = []
         
         # Initial test run to check if query completes
-        contr_result = contraction_eval_psql(query, cur, con, timeout=timeout_seconds)
-        
-        if contr_result is None:
-            # Timeout occurred on first run
+        contr_result = _eval_or_oom(contraction_eval_psql, query, cur, con, timeout=timeout_seconds, count_only=True)
+
+        if contr_result is None or contr_result is _OOM:
+            # Timeout or DB out-of-memory on first run
             cur.close()
             con.close()
-            result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+            result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": contr_result is None, "oom": contr_result is _OOM}
         else:
             psql_tracker = ContainerMemTracker(os.getenv('PSQL_CONTAINER', 'postgres'))
             timeout_count = 0
@@ -274,10 +301,13 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 psql_tracker.start()
                 tic = timer()
 
-                contr_result = contraction_eval_psql(query, cur, con, timeout=timeout_seconds)
+                contr_result = _eval_or_oom(contraction_eval_psql, query, cur, con, timeout=timeout_seconds, count_only=True)
 
                 toc = timer()
                 mem_peak = psql_tracker.stop()
+
+                if contr_result is _OOM:
+                    break
 
                 if contr_result is None:
                     # Timeout on this run
@@ -294,14 +324,15 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
 
             if psql_times:
                 result["psql"] = {
-                    "runs": len(psql_times), 
-                    "time": psql_times, 
-                    "memory": psql_mems, 
-                    "non-zero": len(contr_result),
-                    "timeout": timeout_count > 0
+                    "runs": len(psql_times),
+                    "time": psql_times,
+                    "memory": psql_mems,
+                    "non-zero": None if contr_result is _OOM else contr_result,
+                    "timeout": timeout_count > 0,
+                    "oom": contr_result is _OOM
                 }
             else:
-                result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+                result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
 
             del contr_result
             gc.collect()
@@ -367,13 +398,13 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
         umbra_times = []
 
         # Initial test run to check if query completes
-        contr_result = contraction_eval_umbra(query, cur, con, timeout=timeout_seconds)
+        contr_result = _eval_or_oom(contraction_eval_umbra, query, cur, con, timeout=timeout_seconds, count_only=True)
 
-        if contr_result is None:
-            # Timeout occurred on first run
+        if contr_result is None or contr_result is _OOM:
+            # Timeout or DB out-of-memory on first run
             cur.close()
             con.close()
-            result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+            result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": contr_result is None, "oom": contr_result is _OOM}
         else:
             umbra_tracker = ContainerMemTracker(os.getenv('UMBRA_CONTAINER', 'umbra'))
             timeout_count = 0
@@ -382,10 +413,13 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 umbra_tracker.start()
                 tic = timer()
 
-                contr_result = contraction_eval_umbra(query, cur, con, timeout=timeout_seconds)
+                contr_result = _eval_or_oom(contraction_eval_umbra, query, cur, con, timeout=timeout_seconds, count_only=True)
 
                 toc = timer()
                 mem_peak = umbra_tracker.stop()
+
+                if contr_result is _OOM:
+                    break
 
                 if contr_result is None:
                     # Timeout on this run
@@ -405,11 +439,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "runs": len(umbra_times),
                     "time": umbra_times,
                     "memory": umbra_mems,
-                    "non-zero": len(contr_result),
-                    "timeout": timeout_count > 0
+                    "non-zero": None if contr_result is _OOM else contr_result,
+                    "timeout": timeout_count > 0,
+                    "oom": contr_result is _OOM
                 }
             else:
-                result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+                result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
 
             del contr_result
             gc.collect()
@@ -471,10 +506,10 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
         con, _ = connect_and_setup_db("scidb")
 
         # Initial test run to check if query completes
-        contr_result = contraction_eval_scidb(einstein, parameters, tensors, path_info, con, timeout=timeout_seconds)
+        contr_result = _eval_or_oom(contraction_eval_scidb, einstein, parameters, tensors, path_info, con, timeout=timeout_seconds, count_only=True)
 
-        if contr_result is None:
-            result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+        if contr_result is None or contr_result is _OOM:
+            result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": contr_result is None, "oom": contr_result is _OOM}
         else:
             scidb_tracker = ContainerMemTracker(os.getenv('SCIDB_CONTAINER', 'scidb'))
             timeout_count = 0
@@ -483,10 +518,13 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 scidb_tracker.start()
                 tic = timer()
 
-                contr_result = contraction_eval_scidb(einstein, parameters, tensors, path_info, con, timeout=timeout_seconds)
+                contr_result = _eval_or_oom(contraction_eval_scidb, einstein, parameters, tensors, path_info, con, timeout=timeout_seconds, count_only=True)
 
                 toc = timer()
                 mem_peak = scidb_tracker.stop()
+
+                if contr_result is _OOM:
+                    break
 
                 if contr_result is None:
                     timeout_count += 1
@@ -502,11 +540,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "runs": len(scidb_times),
                     "time": scidb_times,
                     "memory": scidb_mems,
-                    "non-zero": len(contr_result),
+                    "non-zero": None if contr_result is _OOM else contr_result,
                     "timeout": timeout_count > 0,
+                    "oom": contr_result is _OOM,
                 }
             else:
-                result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": True}
+                result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
 
             del contr_result
             gc.collect()

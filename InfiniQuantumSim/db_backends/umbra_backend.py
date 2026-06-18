@@ -3,8 +3,10 @@ Umbra backend for quantum circuit simulation queries.
 """
 import threading
 
+from .psql_backend import _execute
 
-def contraction_eval_umbra(query, db_cur, db_con=None, timeout=None):
+
+def contraction_eval_umbra(query, db_cur, db_con=None, timeout=None, count_only=False):
     """Execute Umbra query with optional timeout.
 
     Args:
@@ -12,22 +14,22 @@ def contraction_eval_umbra(query, db_cur, db_con=None, timeout=None):
         db_cur: Database cursor
         db_con: Database connection (optional, needed for cancellation)
         timeout: Maximum execution time in seconds. If None, no timeout.
+        count_only: If True, return only the number of result rows.
 
     Returns:
-        Query results or None if timeout occurred
+        Query results (or row count) or None if timeout occurred
     """
     if timeout is None:
-        db_cur.execute(query)
-        return db_cur.fetchall()
+        return _execute(query, db_cur, count_only)
 
-    # Umbra with timeout support (uses PostgreSQL-compatible API)
+    # Umbra with timeout support (uses the PostgreSQL-compatible API,
+    # including the count(*) wrapper for the count_only path)
     result_data = [None]
     exception = [None]
 
     def run_query():
         try:
-            db_cur.execute(query)
-            result_data[0] = db_cur.fetchall()
+            result_data[0] = _execute(query, db_cur, count_only)
         except Exception as e:
             exception[0] = e
 
