@@ -158,27 +158,20 @@ _OOM = object()  # sentinel: the database ran out of memory executing the query
 
 
 def _rows_to_state(rows):
-    # SQL backends (sqlite/psql/umbra) return rows of (coord0, ..., re, im) as
-    # tuples. Convert to a JSON-serialisable sparse list [[c0, ..., re, im], ...]
-    # so the full amplitudes can be compared against a reference in a notebook.
     if rows is None:
         return None
     return [list(row) for row in rows]
 
 
-def _scidb_dict_to_state(state):
-    # SciDB returns a sparse {coords_tuple: complex} dict. Flatten to the same
+# SciDB returns a sparse {coords_tuple: complex} dict. Flatten to the same
     # [[c0, ..., re, im], ...] layout as the SQL backends.
+def _scidb_dict_to_state(state):
     if state is None:
         return None
     return [[*coords, val.real, val.imag] for coords, val in state.items()]
 
 
 def _eval_or_oom(eval_fn, *args, **kwargs):
-    # The contraction itself can exhaust the server's memory budget (Umbra
-    # raises ProgramLimitExceeded "unable to allocate memory", SQLite an
-    # OperationalError "out of memory"). Record that as a per-backend result
-    # instead of letting it kill the whole benchmark sweep.
     try:
         return eval_fn(*args, **kwargs)
     except Exception as e:
@@ -189,20 +182,12 @@ def _eval_or_oom(eval_fn, *args, **kwargs):
 
 
 def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: int, skip_db: list = [], p_size = None, timeout_seconds=None, return_state=False):
-    # return_state=True attaches the full set of non-zero amplitudes (a sparse
-    # [[coord0, ..., re, im], ...] list) under result[backend]["state"] for each
-    # backend, on top of the usual timing/memory/non-zero stats. Intended for
-    # fidelity checks at small qubit counts; leave False for benchmark sweeps
-    # where shipping the dense state back would dominate cost.
     eqc_tensor_mems = []
     eqc_tensor_times = []
     eqc_contr_mems = []
     eqc_contr_times = []
 
     tensor_definitions = sqlC.var_list_to_sql(tensors)
-    # order_by=False: results are only counted, never read back, so sorting
-    # the dense output server-side is pure overhead (and a major memory
-    # consumer at high qubit counts).
     contraction = sqlC._einsum_notation_to_opt_sql(einstein, parameters, tensors, complex=True, path_info=path_info, order_by=False)
     query = tensor_definitions + ")" + contraction.replace("WITH", ",")
 
@@ -233,9 +218,6 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
 
     result = {"sqlite": {}, "psql": {}, "ducksql": {}, "umbra": {}, "scidb": {}, "tiledb": {}, "eqc": {"tensor": {"memory": eqc_tensor_mems, "time": eqc_tensor_times}, "contraction": {"memory": eqc_contr_mems, "time": eqc_contr_times}}}
     if "sqlite" not in skip_db:
-        ## one-shot SQLite performance
-        # In-memory DB so SQLite runs entirely in-process; memory is traced
-        # with tracemalloc like the other in-process backends.
         con = sqlite3.connect(":memory:", check_same_thread=False)
         cur = con.cursor()
 
@@ -307,8 +289,8 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
     else:
         result['sqlite'] = {"time": None, "memory": None, "iterations": None}
 
+    ## one-shot PostgreSQL performance
     if "psql" not in skip_db:
-        ## one-shot PostgreSQL performance
         con, cur = connect_and_setup_db("psql")
 
         psql_mems = []
@@ -426,8 +408,8 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
     else:
         result["ducksql"] = {"time": None, "memory": None, "non-zero": None}
 
+    ## one-shot Umbra performance
     if "umbra" not in skip_db:
-        ## one-shot Umbra performance
         con, cur = connect_and_setup_db("umbra")
 
         umbra_mems = []

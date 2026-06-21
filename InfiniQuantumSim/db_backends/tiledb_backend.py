@@ -10,8 +10,8 @@ import numpy as np
 import tiledb
 
 
+# Write a numpy array to a TileDB sparse array storing only non-zero elements.
 def _to_tiledb_sparse(tensor, uri):
-    # Write a numpy array to a TileDB sparse array storing only non-zero elements.
     tensor = np.asarray(tensor, dtype=complex)
     ndim = tensor.ndim
     shape = tensor.shape
@@ -42,8 +42,8 @@ def _to_tiledb_sparse(tensor, uri):
         }
 
 
+# Read a TileDB sparse array into a {coord_tuple: complex_value} dict.
 def _from_tiledb_sparse(uri):
-    # Read a TileDB sparse array into a {coord_tuple: complex_value} dict.
     if uri is None:
         return {}
 
@@ -65,8 +65,8 @@ def _from_tiledb_sparse(uri):
     return result
 
 
+# Contract two sparse tensors (coord dicts) over their shared indices.
 def _sparse_contract(dict_a, sub_a, dict_b, sub_b, sub_c):
-    # Contract two sparse tensors (coord dicts) over their shared indices.
     if not dict_a or not dict_b:
         return {}
 
@@ -107,8 +107,8 @@ def _sparse_contract(dict_a, sub_a, dict_b, sub_b, sub_c):
     return dict(result)
 
 
+# Convert a sparse coord dict to a dense numpy array.
 def _sparse_to_numpy(sparse_dict, sub_c, size_dict):
-    # Convert a sparse coord dict to a dense numpy array.
     shape = tuple(size_dict[c] for c in sub_c)
     out = np.zeros(shape, dtype=complex)
     for coord, val in sparse_dict.items():
@@ -116,8 +116,8 @@ def _sparse_to_numpy(sparse_dict, sub_c, size_dict):
     return out
 
 
+# Evaluate tensor contraction using TileDB sparse arrays.
 def contraction_eval_tiledb(einstein, parameters, tensor_uniques, path_info, timeout=None):
-    # Evaluate tensor contraction using TileDB sparse arrays.
     result_data = [None]
     exception = [None]
 

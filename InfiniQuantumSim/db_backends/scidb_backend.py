@@ -24,17 +24,12 @@ from scidbpy.db import Shim
 _SCIDB_URL = os.getenv('SCIDB_URL')
 
 # Tunable chunk-size multipliers for MLOS autotuning (see mlos_tune_scidb.py).
-# mlos_tune_scidb.py monkey-patches these before each trial.
 _FLAT_CHUNK_FACTOR = 1.0
 _DIM_CHUNK_FACTOR = 1.0
 
 
+# Release the Shim session
 def _close_db(db):
-    # Release the Shim session, then detach the weakref.finalize callback that
-    # scidb-py registered so the GC doesn't attempt a second release_session
-    # on the now-gone session ID (which would print 404 noise).
-    # Use .values() + .peek() so this works regardless of _registry key format
-    # (changed from (id, counter) tuples to finalize objects in Python 3.13).
     try:
         db._shim(Shim.release_session)
     except Exception:
@@ -53,8 +48,8 @@ def _close_db(db):
 # Tensor serialisation and upload
 # ---------------------------------------------------------------------------
 
+# Serialize non-zero elements as TSV: coord0 coord1 ... re im.
 def _tensor_to_tsv(tensor):
-    # Serialize non-zero elements as TSV: coord0 coord1 ... re im.
     tensor = np.asarray(tensor, dtype=complex)
     nonzero_idx = np.nonzero(tensor)
     if len(nonzero_idx[0]) == 0:
@@ -68,9 +63,6 @@ def _tensor_to_tsv(tensor):
 
 
 def _upload_tensors(tensor_uniques):
-    # Each tensor needs its own Shim session — the Shim reuses one buffer per
-    # session, so a single connection would overwrite the same temp file for
-    # every tensor. no_ops=True skips load_ops() while still creating an independent session per tensor.
     upload_dbs = []
     uploaded = {}
     for name, tensor in tensor_uniques.items():
@@ -85,15 +77,15 @@ def _upload_tensors(tensor_uniques):
 # AFL expression builders
 # ---------------------------------------------------------------------------
 
+# Map a subscript character to a valid SciDB identifier.
 def _safe_id(c):
-    # Map a subscript character to a valid SciDB identifier.
     if c.isascii() and c.isalpha():
         return c
     return f"x{ord(c):04x}"
 
 
+# Build the AFL leaf expression for one tensor operand.
 def _tensor_leaf_afl(server_path, tensor, subs):
-    # Build the AFL leaf expression for one tensor operand.
     tensor = np.asarray(tensor, dtype=complex)
     shape = tensor.shape
     ndim = tensor.ndim
@@ -113,8 +105,8 @@ def _tensor_leaf_afl(server_path, tensor, subs):
     return f"redimension(input({flat_schema}, '{server_path}', -2, 'tsv'), {target_schema})"
 
 
+# Build the AFL sub-expression for one contraction step.
 def _step_afl(expr_a, sub_a, expr_b, sub_b, sub_c, step_id):
-    # Build the AFL sub-expression for one contraction step.
     la = f"_sa{step_id}"
     lb = f"_sb{step_id}"
 
@@ -148,12 +140,11 @@ def _step_afl(expr_a, sub_a, expr_b, sub_b, sub_c, step_id):
         )
 
 
+# Build the complete AFL contraction expression in one shot.
 def build_afl_contraction(einstein, parameters, tensor_uniques, path_info, uploaded_files):
-    # Build the complete AFL contraction expression in one shot.
     lhs, _ = einstein.split("->")
     operand_subs = lhs.split(",")
 
-    # Leaf expressions — sparse arrays loaded from uploaded TSV files
     operands = [
         (_tensor_leaf_afl(uploaded_files[name], tensor_uniques[name],
                           [_safe_id(c) for c in operand_subs[i]]),
@@ -161,7 +152,6 @@ def build_afl_contraction(einstein, parameters, tensor_uniques, path_info, uploa
         for i, name in enumerate(parameters)
     ]
 
-    # Compose contraction steps as nested AFL expressions
     for step_id, contraction in enumerate(path_info.contraction_list):
         inds, _idx_rm, einsum_str, _remaining, _blas = contraction
         ind_a, ind_b = inds[0], inds[1]
@@ -183,11 +173,8 @@ def build_afl_contraction(einstein, parameters, tensor_uniques, path_info, uploa
 # Result parsing
 # ---------------------------------------------------------------------------
 
+# Parse iquery_readlines output into a sparse {coords: value} dict.
 def _parse_result(rows, subs):
-    # Parse iquery_readlines output into a sparse {coords: value} dict.
-    # SciDB only materialises cells that exist, so the Python-side result must
-    # stay proportional to the non-zero count too — a dense 2^n_qubits array
-    # OOMs past ~30 qubits even when the state has only a couple amplitudes.
     result = {}
 
     if not subs:
@@ -215,11 +202,8 @@ def _parse_result(rows, subs):
     return result
 
 
+# Count cells server-side
 def _count_result(con, query):
-    # Count cells server-side: transferring the dense result (>10 GB of TSV
-    # for a 24-qubit state) through the Shim just to count it dominated both
-    # the timed path and the server's disk/memory, so only a single number
-    # leaves SciDB.
     rows = con.iquery_readlines(f"aggregate({query}, count(*) as _c)")
     if not rows:
         return 0
@@ -227,11 +211,8 @@ def _count_result(con, query):
     return int(parts[0])
 
 
+# Evaluate a tensor-network contraction using SciDB.
 def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con, timeout=None, count_only=False):
-    # Evaluate a tensor-network contraction using SciDB.
-    # Returns a sparse {coords: complex} dict of non-zero amplitudes — or just
-    # their count when count_only is True — (None on timeout), never a dense
-    # state vector.
     result_data = [None]
     exception = [None]
 
@@ -265,9 +246,6 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
                 step_expr = _step_afl(expr_a, sub_a, expr_b, sub_b, step_sub_c, step_id)
 
                 if step_id < n_steps - 1:
-                    # Store intermediate so the next step sees a simple array name
-                    # instead of an ever-growing nested expression.
-                    # Use _shim directly (no save=) — store cannot be nested in save().
                     temp_name = f"_qsim_{run_id}_{step_id}"
                     con._shim(Shim.execute_query, query=f"store({step_expr}, {temp_name})")
                     temp_arrays.append(temp_name)
@@ -296,7 +274,7 @@ def contraction_eval_scidb(einstein, parameters, tensor_uniques, path_info, con,
 
         except HTTPError as e:
             if e.response is not None and e.response.status_code == 502:
-                pass  # SciDB instance crashed; result_data[0] stays None
+                pass
             else:
                 exception[0] = e
         except Exception as e:
