@@ -78,12 +78,12 @@ def save_results_to_json(results, fname = None):
     return fname
 
 
-def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**34, time_limit_seconds=1800, mem_db_only=False, timeout_seconds=15, output_fname=None):
+def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**34, time_limit_seconds=1800, mem_db_only=False, timeout_seconds=15, output_fname=None, return_state=False):
     results = {}
     skip_db = []
 
     if mem_db_only:
-         skip_db = ["ducksql", "tiledb", "np-one-shot", "np-mps", "eqc"]
+         skip_db = ["ducksql", "psql", "scidb", "umbra", "tiledb", "np-one-shot", "np-mps", "eqc"]
 
     for cname, circuit in circuits.items():
         oom = skip_db
@@ -93,7 +93,7 @@ def simulation_benchmark(n_runs, circuit_n_qubits, circuits, mem_limit_bytes=2**
             circuit_dict = circuit(n_qubits)
             qc = tlt.QuantumCircuit(circuit_dict=circuit_dict)
 
-            results[cname][n_qubits] = qc.benchmark_ciruit_performance(n_runs, oom = oom,timeout_seconds=timeout_seconds)
+            results[cname][n_qubits] = qc.benchmark_ciruit_performance(n_runs, oom = oom,timeout_seconds=timeout_seconds, return_state=return_state)
             for method in results[cname][n_qubits].keys():
                 if method in oom:
                         continue

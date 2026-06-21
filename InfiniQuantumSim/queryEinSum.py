@@ -157,6 +157,23 @@ def change_page_size_sqlite(con, cur, size: int):
 _OOM = object()  # sentinel: the database ran out of memory executing the query
 
 
+def _rows_to_state(rows):
+    # SQL backends (sqlite/psql/umbra) return rows of (coord0, ..., re, im) as
+    # tuples. Convert to a JSON-serialisable sparse list [[c0, ..., re, im], ...]
+    # so the full amplitudes can be compared against a reference in a notebook.
+    if rows is None:
+        return None
+    return [list(row) for row in rows]
+
+
+def _scidb_dict_to_state(state):
+    # SciDB returns a sparse {coords_tuple: complex} dict. Flatten to the same
+    # [[c0, ..., re, im], ...] layout as the SQL backends.
+    if state is None:
+        return None
+    return [[*coords, val.real, val.imag] for coords, val in state.items()]
+
+
 def _eval_or_oom(eval_fn, *args, **kwargs):
     # The contraction itself can exhaust the server's memory budget (Umbra
     # raises ProgramLimitExceeded "unable to allocate memory", SQLite an
@@ -171,7 +188,12 @@ def _eval_or_oom(eval_fn, *args, **kwargs):
         raise
 
 
-def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: int, skip_db: list = [], p_size = None, timeout_seconds=None):
+def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: int, skip_db: list = [], p_size = None, timeout_seconds=None, return_state=False):
+    # return_state=True attaches the full set of non-zero amplitudes (a sparse
+    # [[coord0, ..., re, im], ...] list) under result[backend]["state"] for each
+    # backend, on top of the usual timing/memory/non-zero stats. Intended for
+    # fidelity checks at small qubit counts; leave False for benchmark sweeps
+    # where shipping the dense state back would dominate cost.
     eqc_tensor_mems = []
     eqc_tensor_times = []
     eqc_contr_mems = []
@@ -258,6 +280,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
 
             tracemalloc.stop()
 
+            sqlite_state = None
+            if return_state and contr_result is not _OOM:
+                sqlite_state = _rows_to_state(
+                    contraction_eval_sqlite(query, con, cur, timeout=timeout_seconds, count_only=False)
+                )
+
             con.commit()
             con.close()
 
@@ -268,10 +296,11 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "memory": sqlite_mems,
                     "non-zero": None if contr_result is _OOM else contr_result,
                     "timeout": timeout_count > 0,
-                    "oom": contr_result is _OOM
+                    "oom": contr_result is _OOM,
+                    "state": sqlite_state
                 }
             else:
-                result["sqlite"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
+                result["sqlite"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM, "state": sqlite_state}
 
             del contr_result
             gc.collect()
@@ -319,6 +348,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 psql_mems.append(mem_peak)
                 psql_times.append(toc - tic)
 
+            psql_state = None
+            if return_state and contr_result is not _OOM:
+                psql_state = _rows_to_state(
+                    contraction_eval_psql(query, cur, con, timeout=timeout_seconds, count_only=False)
+                )
+
             cur.close()
             con.close()
 
@@ -329,10 +364,11 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "memory": psql_mems,
                     "non-zero": None if contr_result is _OOM else contr_result,
                     "timeout": timeout_count > 0,
-                    "oom": contr_result is _OOM
+                    "oom": contr_result is _OOM,
+                    "state": psql_state
                 }
             else:
-                result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
+                result["psql"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM, "state": psql_state}
 
             del contr_result
             gc.collect()
@@ -431,6 +467,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 umbra_mems.append(mem_peak)
                 umbra_times.append(toc - tic)
 
+            umbra_state = None
+            if return_state and contr_result is not _OOM:
+                umbra_state = _rows_to_state(
+                    contraction_eval_umbra(query, cur, con, timeout=timeout_seconds, count_only=False)
+                )
+
             cur.close()
             con.close()
 
@@ -441,10 +483,11 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "memory": umbra_mems,
                     "non-zero": None if contr_result is _OOM else contr_result,
                     "timeout": timeout_count > 0,
-                    "oom": contr_result is _OOM
+                    "oom": contr_result is _OOM,
+                    "state": umbra_state
                 }
             else:
-                result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
+                result["umbra"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM, "state": umbra_state}
 
             del contr_result
             gc.collect()
@@ -535,6 +578,12 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                 scidb_mems.append(mem_peak)
                 scidb_times.append(toc - tic)
 
+            scidb_state = None
+            if return_state and contr_result is not _OOM:
+                scidb_state = _scidb_dict_to_state(
+                    contraction_eval_scidb(einstein, parameters, tensors, path_info, con, timeout=timeout_seconds, count_only=False)
+                )
+
             if scidb_times:
                 result["scidb"] = {
                     "runs": len(scidb_times),
@@ -543,9 +592,10 @@ def db_time_contraction_eval(einstein, parameters, tensors, path_info, n_runs: i
                     "non-zero": None if contr_result is _OOM else contr_result,
                     "timeout": timeout_count > 0,
                     "oom": contr_result is _OOM,
+                    "state": scidb_state
                 }
             else:
-                result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM}
+                result["scidb"] = {"runs": 0, "time": None, "memory": None, "non-zero": None, "timeout": timeout_count > 0, "oom": contr_result is _OOM, "state": scidb_state}
 
             del contr_result
             gc.collect()

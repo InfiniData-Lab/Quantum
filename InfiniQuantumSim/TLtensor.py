@@ -381,7 +381,7 @@ class QuantumCircuit:
 
         return result
 
-    def benchmark_ciruit_performance(self, n_runs, oom = [], p_size = None, timeout_seconds=15):
+    def benchmark_ciruit_performance(self, n_runs, oom = [], p_size = None, timeout_seconds=15, return_state=False):
         # Create dict to store all benchmarking results
         performance = {
             "psql": {},
@@ -406,7 +406,7 @@ class QuantumCircuit:
         performance["np-mps"] = perf_dict["mps"]
         
         # rdbms benchmark
-        perf_dict = qes.db_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db=oom, p_size=p_size, timeout_seconds=timeout_seconds)
+        perf_dict = qes.db_time_contraction_eval(einstein, parameters, self.tensor_uniques, path_info, n_runs, skip_db=oom, p_size=p_size, timeout_seconds=timeout_seconds, return_state=return_state)
         performance["sqlite"] = perf_dict["sqlite"]
         performance["psql"] = perf_dict["psql"]
         performance["ducksql"] = perf_dict["ducksql"]
